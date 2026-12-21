@@ -1,5 +1,6 @@
 import { MicCheck } from './mic-check.js'
 import { geminiSettings, catalogDialog, catalog } from './voice-catalog.js'
+import { phoneForm, phonePanel } from './phone-panel.js'
 import { bridgeForm, bridgePanel } from './bridge.js'
 import { providerForm, providerPanel, pendingLogin } from './providers.js'
 import { $, all, icon, safe, option, select, sw, header, voices, googleVoice, fireIcon } from './layout.js'
@@ -105,6 +106,7 @@ function form() {
         <div class="button-row"><button data-login="gws" type="button" class="soft" id="login-workspace" hidden>Sign in with Google ${icon('arrow-square-out')}</button><span class="hint" id="gws-note" hidden>Requests read access to Gmail and Calendar.</span></div>
       </div>
       ${bridgeForm()}
+      ${phoneForm()}
       <div class="group"><h2>Appearance</h2><div class="field-grid"><label>Theme${select('theme', themes, 'Theme')}</label></div><p class="hint" id="theme-hint" hidden></p></div>
       <div class="group"><h2>Local profile</h2><div class="field-grid">${field('display_name', 'Display name', 'Optional', 'maxlength="32"') + field('timezone', 'Time zone', 'local', 'maxlength="64"')}</div><p class="hint">Use local for the system time zone, or enter an IANA name such as Europe/London.</p></div><div class="group"><h2>Application</h2><div class="button-row"><button class="quiet" type="button" data-action="licenses">Interface licenses</button><button type="button" class="soft danger push" data-action="quit">Quit Hover</button></div></div>
     </div>
@@ -174,6 +176,7 @@ export function connections({ send, save, refresh, current, notify, protect }) {
     activePanel = 'planner',
     version = null,
     generation = 0
+  const phone = phonePanel({ send, notify, protect })
   const bridge = bridgePanel({ send, current, notify, protect })
   const provider = providerPanel({ current, send, notify, values, changed, probe, protect })
   for (const x of all('[data-section]')) {
@@ -186,6 +189,7 @@ export function connections({ send, save, refresh, current, notify, protect }) {
     if (!(name in sections)) return
     resetCheck()
     bridge.conceal()
+    phone.conceal()
     activePanel = name
     const target = $('#settings-' + name)
     // Reattach the form after a native hide/show. This refreshes the accessibility
@@ -379,6 +383,7 @@ export function connections({ send, save, refresh, current, notify, protect }) {
         .catch((error) => {
           if (id === generation) notify(error, true)
         }),
+      phone.sync().catch((error) => notify(error, true)),
       bridge.sync().catch((error) => notify(error, true)),
       navigator.mediaDevices?.enumerateDevices().then((devices) => {
         if (generation !== id) return
@@ -539,5 +544,5 @@ export function connections({ send, save, refresh, current, notify, protect }) {
       if (action === 'quit') await send('quit')
     })
   }
-  return { render, probe, panel, stopPreview: () => { check.stop(); library.stop() }, dirty: () => dirty }
+  return { render, probe, panel, stopPreview: () => { check.stop(); library.stop(); phone.conceal() }, dirty: () => dirty }
 }

@@ -1734,3 +1734,6 @@ async fn a_paused_approval_expires_without_sending_input() {
     assert!(!lab.rt.resume());
     assert_eq!(lab.count(), 0);
 }
+
+#[path = "loop/phone.rs"]
+mod phone;

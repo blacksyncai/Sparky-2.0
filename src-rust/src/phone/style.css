@@ -1,0 +1,129 @@
+:root {
+  color-scheme: light dark;
+  --ink: #102950;
+  --muted: #455d7b;
+  --paper: #fff;
+  --line: #a2b5ce;
+  --accent: #1258bc;
+  --red: #a72623;
+  --wash: #edf5ff;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ink: #edf6ff;
+    --muted: #b0c5de;
+    --paper: #0b1527;
+    --line: #627b9b;
+    --accent: #93c6ff;
+    --red: #ffaca3;
+    --wash: #142945;
+  }
+}
+* {
+  box-sizing: border-box;
+}
+[hidden] {
+  display: none;
+}
+body {
+  margin: 0;
+  color: var(--ink);
+  background: linear-gradient(165deg, var(--wash), var(--paper) 48%) fixed;
+  font:
+    1rem/1.5 system-ui,
+    sans-serif;
+  min-height: 100vh;
+}
+main {
+  width: min(100%, 30rem);
+  margin: auto;
+  padding: 2rem 1.5rem;
+}
+header {
+  display: flex;
+  gap: 0.45rem;
+  align-items: center;
+  font-size: 1.25rem;
+  font-weight: 650;
+  margin: 0 0 2.5rem -0.25rem;
+}
+header span {
+  color: var(--muted);
+  font-size: 1rem;
+  font-weight: 450;
+}
+h1 {
+  font:
+    500 2.2rem/1.1 Georgia,
+    serif;
+  letter-spacing: -0.045em;
+  margin: 1.4rem 0 0.75rem;
+}
+p {
+  margin: 0.75rem 0 1.5rem;
+  color: var(--muted);
+}
+strong {
+  font-weight: 600;
+  color: var(--ink);
+}
+form {
+  display: grid;
+  gap: 0.65rem;
+  margin: 2rem 0 1rem;
+}
+label {
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+input,
+button {
+  width: 100%;
+  min-height: 3.3rem;
+  font: inherit;
+  border-radius: 0.85rem;
+  padding: 0.8rem 1rem;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--ink);
+}
+input::placeholder {
+  color: var(--muted);
+}
+#code {
+  letter-spacing: 0.08em;
+  font-family: ui-monospace, monospace;
+}
+button {
+  cursor: pointer;
+  color: var(--paper);
+  font-weight: 600;
+  background: var(--accent);
+  border-color: transparent;
+}
+button:disabled {
+  opacity: 0.65;
+}
+:focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: 3px;
+}
+#stop {
+  background: var(--red);
+}
+#end {
+  color: var(--ink);
+  background: transparent;
+  border-color: var(--line);
+}
+#status {
+  padding: 0.8rem 1rem;
+  border-left: 3px solid var(--accent);
+  background: var(--wash);
+  font-weight: 550;
+  font-size: 0.94rem;
+}
+#error {
+  color: var(--red);
+  font-weight: 550;
+}

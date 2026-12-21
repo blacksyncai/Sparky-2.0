@@ -176,6 +176,7 @@ struct Desktop {
     voice_workspace_widget: Mutex<Option<bool>>,
     connections: Connections,
     link: tokio::sync::Mutex<Option<bridge::Server>>,
+    phone: tokio::sync::Mutex<Option<crate::phone::Server>>,
     receipts: Mutex<HashMap<String, (String, oneshot::Sender<bool>)>>,
     shortcut: Mutex<String>,
     setup: tokio::sync::Mutex<()>,
@@ -1638,6 +1639,26 @@ impl Desktop {
                     .to_string();
                 return Ok(json!({"command":exe,"args":["mcp"]}));
             }
+            "phone" if label == "console" => {
+                let mut phone = self.phone.lock().await;
+                if phone.as_ref().is_some_and(|s| !s.active()) {
+                    phone.take();
+                }
+                match data["action"].as_str() {
+                    Some("start") if phone.is_none() => {
+                        *phone = Some(crate::phone::start(rt.clone()).await?)
+                    }
+                    Some("stop") => {
+                        phone.take();
+                    }
+                    Some("status" | "show") => (),
+                    _ => bail!("Refresh phone status and try again"),
+                }
+                return Ok(phone
+                    .as_ref()
+                    .map(|s| s.status(data["action"] == "show"))
+                    .unwrap_or(json!({"active":false})));
+            }
             "bridge" => {
                 let mut link = self.link.lock().await;
                 if data["enabled"] == true {
@@ -1667,6 +1688,7 @@ impl Desktop {
             "quit" => {
                 rt.stop();
                 self.voice.close();
+                self.phone.lock().await.take();
                 self.link.lock().await.take();
                 app.exit(0);
             }
@@ -1857,6 +1879,7 @@ fn startup(app: &AppHandle) -> Result<()> {
         connections: Connections::new(settings::use_vault()),
         voice: voice.clone(),
         link: Default::default(),
+        phone: Default::default(),
         receipts: Default::default(),
         shortcut: Mutex::new(hotkey),
         setup: Default::default(),

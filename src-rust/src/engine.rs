@@ -281,6 +281,7 @@ struct Pending {
 }
 #[derive(Clone, Copy)]
 enum DirectTool<'a> {
+    PhoneButton,
     Image {
         ratio: &'a str,
         size: &'a str,
@@ -1758,6 +1759,17 @@ impl Runtime {
         self.display_for_window(window.window.into(), window.pid)
             .await
     }
+    pub(crate) async fn phone_button(&self, id: String, label: String) -> Result<Value> {
+        self.run_inner(
+            id,
+            format!("Click {label}"),
+            Origin::Mcp,
+            Some(DirectTool::PhoneButton),
+            false,
+            None,
+        )
+        .await
+    }
     pub async fn run(&self, id: String, goal: String, origin: Origin) -> Result<Value> {
         self.run_inner(id, goal, origin, None, false, None).await
     }
@@ -1999,6 +2011,13 @@ impl Runtime {
             && post_tabs::unresolved_tab_follow_up(goal);
         let (ticket, mode, p) = {
             let mode = self.mode.lock().unwrap();
+            let prefs = self.preferences();
+            if matches!(direct, Some(DirectTool::PhoneButton)) {
+                ensure!(
+                    *mode == Mode::Drive && prefs.screen && !prefs.local_only,
+                    "Phone needs Safety mode and desktop access"
+                );
+            }
             let mut recent = self.recent.lock().unwrap();
             ensure!(!recent.contains(&id), "Duplicate request");
             let mut active = self.active.lock().unwrap();
@@ -2017,7 +2036,7 @@ impl Runtime {
                 recent.pop_front();
             }
             *active = Some(t);
-            (t, *mode, self.preferences())
+            (t, *mode, prefs)
         };
         if origin != Origin::Mcp
             && !workflow_control
@@ -2165,7 +2184,12 @@ impl Runtime {
                 if let Some(saved) = &selected_workflow {
                     job.log("workflow", &format!("Using saved workflow: {}", saved.name), "", None, None, None)?;
                 }
-                if let Some(title)=chrome_tab {
+                if let Some(DirectTool::PhoneButton) = direct {
+                    // A literal label never goes through a planner, browser or tool router.
+                    let step = Step { click: Some(ClickBinding::NamedButton), ..Step::new(goal) };
+                    job.via = "Paired phone".into();
+                    job.desktop(&ctx, &[step], None, true).await
+                }else if let Some(title)=chrome_tab {
                     job.close_chrome_tab(&ctx,title).await
                 }else if let Some(question)=thread_prompt {
                     tokio::time::timeout(Duration::from_secs(135), job.codex_thread(&ctx,question))
@@ -3081,7 +3105,7 @@ impl Run<'_> {
                     "Incomplete or oversized plan"
                 );
                 engine.event("plan",json!({"req_id":self.id,"steps":steps.iter().map(|s|c.k.redactor.display(&s.goal)).collect::<Vec<_>>()}));
-                self.desktop(c, &steps, initial_view).await
+                self.desktop(c, &steps, initial_view, false).await
             }
             Lane::DirectToolWorkspace => {
                 let lower = goal.to_lowercase();
@@ -3190,6 +3214,7 @@ impl Run<'_> {
         c: &Session<'_>,
         steps: &[Step],
         mut cached: Option<Frame>,
+        phone: bool,
     ) -> Result<Value> {
         let engine = self.engine;
         let mut previous: Option<String> = None;
@@ -3248,10 +3273,20 @@ impl Run<'_> {
                 };
                 self.ready().await?;
                 let mut now = Instant::now();
-                let mut pick = engine
-                    .brain
-                    .choose(c, &f, s, previous.as_deref(), false)
-                    .await?;
+                let mut pick = if phone {
+                    let targets = s.click_candidates(&f)?;
+                    let [target] = targets.as_slice() else {
+                        bail!("Expected one visible button")
+                    };
+                    let mut pick = agent::window_pick(&target.id);
+                    pick.model = "Local button match".into();
+                    pick
+                } else {
+                    engine
+                        .brain
+                        .choose(c, &f, s, previous.as_deref(), false)
+                        .await?
+                };
                 f.clocks.decision = elapsed(now);
                 now = Instant::now();
                 let mut verdict = guard::judge_with(
@@ -3264,6 +3299,12 @@ impl Run<'_> {
                     c.p.client_yolo,
                 );
                 f.clocks.safety += elapsed(now);
+                if phone {
+                    let Verdict::Confirm(reason) = &mut verdict else {
+                        bail!("Phone requests require local review")
+                    };
+                    *reason = format!("Paired phone · {reason}");
+                }
                 if verdict == Verdict::Escalate {
                     ensure!(
                         pick.model != "planner" && pick.model != decision::FALLBACK_MODEL,
@@ -3486,7 +3527,7 @@ impl Run<'_> {
                 };
                 let gone = f.lost_target(&after, &action.target);
                 let mut verified = gone;
-                if last && !gone {
+                if last && !gone && !phone {
                     let mut view = after.clone();
                     c.k.redactor.sanitize(&mut view, c.p.pixels);
                     ensure!(!view.restricted, "Private screen after action");

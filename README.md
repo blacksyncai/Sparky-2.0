@@ -208,13 +208,28 @@ Hover requests capture protection for its own windows by default. Set `HOVER_ALL
 
 In **Connections > Voice**, select a microphone and click **Test mic**. The meter checks eight seconds of input locally, before Direct input processing. It makes no recording or provider call.
 
-Turn on **Start calls muted** and save. During a call, hold **Hold to talk** in the floating bar with the mouse, or focus it and hold Space or Enter. Release to mute. Losing focus or holding for 30 seconds also mutes the mic. Use the microphone button for continuous speech. A muted call stays connected and may still incur charges.
+Turn on **Start calls muted** and save. During a call, press and hold the **Hold to talk** button in the floating bar, or focus it and hold Space or Enter. Release to mute. Losing focus or holding for 30 seconds also mutes the mic. Use the microphone button for continuous speech. A muted call stays connected and may still incur charges.
 
 ![Muted Hover bar with Hold to talk](docs/img/hold-to-talk.png)
 
 If a window is covered, focus changes or an approval expires, Hover explains what to check before you retry. It leaves the retry to you.
 
-The voice and setup changes draw on [Skydive Mobile's push-to-talk and help flows](https://github.com/kisara115522/Skydive-Mobile/tree/2a81232616eda1e65331849b193200f13cd7a58d). Hover implements them in its own audio and desktop controls.
+The voice, setup and phone companion features draw on [Skydive Mobile's push-to-talk and help flows](https://github.com/kisara115522/Skydive-Mobile/tree/2a81232616eda1e65331849b193200f13cd7a58d). Hover implements them in its own audio and desktop controls.
+
+### Phone companion (preview)
+
+Ask Hover to click one visible button from your phone. Hover matches the button name locally and shows an approval on the computer. The phone receives status only. It cannot see the screen, approve actions, enter text on the computer or stop unrelated tasks.
+
+1. Connect your computer and phone to your private [Tailscale network](https://tailscale.com/docs/features/tailscale-serve). Use a signed-in phone and a computer with the Tailscale CLI. Leave HTTPS port 8743 free for this session.
+2. In Hover, choose **Safety** mode, enable **Read the active window**, and turn off **Device only**. Open **Connections > Integrations > Phone companion > Pair phone**.
+3. Run the displayed Tailscale Serve command in a terminal on the computer. Open the private HTTPS address it prints in your phone browser. Keep the terminal running. Never use Funnel or expose the port publicly.
+4. Choose **Show code** on the computer and enter the code on the phone. It expires after five minutes or five failed attempts. Only one phone can pair.
+5. Bring the target window forward on the computer. Type or dictate a button label on the phone, such as **Refresh**. Choose **Send request**, then review the target on the computer. Ambiguous labels stop the request. **Stop request** cannot undo a click already sent.
+6. Choose **End session** on the computer or **Disconnect** on the phone, then press **Ctrl+C** in the terminal to stop Serve. Always stop Serve, including after a timeout.
+
+The page keeps its token in memory. Reloading requires pairing again. A session lasts up to 30 minutes, with a 60-request limit. Losing contact for 30 seconds ends it. The service binds only to a temporary loopback port. For a local test, open the displayed `http://127.0.0.1:<port>` on the same computer.
+
+<p align="center"><img src="docs/img/phone-pair.png" width="245" alt="Pair a phone with a one-time Hover code"> <img src="docs/img/phone-review.png" width="245" alt="A sample button request awaiting approval on the computer"></p>
 
 ### Saved workflows
 

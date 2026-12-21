@@ -143,6 +143,7 @@ const fixtures = (opts = 'light') => {
   }
   const calls = []
   let saved = [],
+    phone = false,
     bridge = false,
     access = null
   let activeChat = 1, lastChat = 1
@@ -288,6 +289,10 @@ const fixtures = (opts = 'light') => {
       }
       if (op === 'client_command')
         return { command: '/Applications/Hover.app/Contents/MacOS/reflexdesk', args: ['mcp'] }
+      if (op === 'phone') {
+        if (data.action !== 'status' && data.action !== 'show') phone = data.action === 'start'
+        return { active: phone, paired: false, port: 17214, code: data.action === 'show' ? 'ABCDEF123456' : null }
+      }
       if (op === 'bridge') {
         if (data.enabled) access = data.access
         if (data.enabled != null) bridge = data.enabled
@@ -1168,6 +1173,16 @@ const run = async (engine) => {
         assert.equal(await page.isDisabled('#client_yolo'), true)
         assert.deepEqual((await calls('bridge')).at(-1).data.access, { desktop: false, research: true })
         await snap('bridge-access')
+        await click('#phone-toggle')
+        await page.waitForSelector('#phone-command')
+        assert.match(await page.textContent('#phone-command'), /127\.0\.0\.1:17214/)
+        assert.equal(await page.textContent('#phone-code'), '')
+        await click('#phone-reveal')
+        await page.waitForFunction(() => document.querySelector('#phone-code').textContent === 'ABCD EF12 3456')
+        await page.evaluate(() => window.dispatchEvent(new Event('blur')))
+        assert.equal(await page.textContent('#phone-code'), '')
+        await click('#phone-toggle')
+        await page.waitForSelector('#phone-setup', { state: 'hidden' })
         await action('config')
         await page.waitForSelector('#config-text')
         for (const format of ['desktop', 'editor', 'toml', 'command']) {

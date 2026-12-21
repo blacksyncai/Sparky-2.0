@@ -5068,3 +5068,19 @@ body.live #session[data-view='voice'] .talk .mic:hover:not(:disabled) {
   font-size: 13px;
   line-height: 1.45;
 }
+
+#phone-setup {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+}
+#phone-command, #phone-code {
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
+}
+#phone-code {
+  letter-spacing: .08em;
+  font-size: 16px;
+}
