@@ -156,7 +156,7 @@ const fixtures = (opts = 'light') => {
   const fire = (kind, payload) => {
     for (const id of listeners) callbacks[id]({ payload: { kind, payload: structuredClone(payload) } })
   }
-  window.lab = { calls, fire, state, step, card, signed: new Set(), tests: [] }
+  window.lab = { disconnectPhone: () => { phone = false }, calls, fire, state, step, card, signed: new Set(), tests: [] }
   let pendingLogin, resolveLogin, rejectLogin
   window.__TAURI_INTERNALS__ = {
     metadata: { currentWindow: { label: surface } },
@@ -366,6 +366,8 @@ const fixtures = (opts = 'light') => {
           })
         return { url: document.querySelector('#canvas').toDataURL() }
       }
+      if (op === 'set_fish_voice' && lab.pauseSwitch)
+        return new Promise((resolve) => { lab.finishSwitch = resolve })
       if (op === 'voice_open') return { id: data.id }
       if (['new_chat', 'switch_chat', 'clear_chat'].includes(op)) {
         chatTurns.set(activeChat, op === 'clear_chat' ? [] : currentTurns())
@@ -1000,6 +1002,7 @@ const run = async (engine) => {
               document.querySelector('#check-input').click()
             })
             assert.equal(await page.innerText('#check-input'), 'Test mic')
+            await page.locator('#notice').waitFor({ state: 'hidden' })
             await click('#check-input')
             await page.waitForSelector('.mic-level[aria-valuenow="63"]')
             await snap('mic-check')
@@ -1175,14 +1178,29 @@ const run = async (engine) => {
         await snap('bridge-access')
         await click('#phone-toggle')
         await page.waitForSelector('#phone-command')
+        await page.locator('#phone-panel').evaluate((panel) => panel.scrollIntoView({ block: 'center' }))
+        await snap('phone-setup')
+        await page.locator('#phone-panel').screenshot({
+          path: join(out, name + '-phone-panel.png'),
+          animations: 'disabled',
+        })
         assert.match(await page.textContent('#phone-command'), /127\.0\.0\.1:17214/)
         assert.equal(await page.textContent('#phone-code'), '')
         await click('#phone-reveal')
         await page.waitForFunction(() => document.querySelector('#phone-code').textContent === 'ABCD EF12 3456')
         await page.evaluate(() => window.dispatchEvent(new Event('blur')))
         assert.equal(await page.textContent('#phone-code'), '')
+        await page.evaluate(() => window.lab.disconnectPhone())
+        await page.waitForSelector('#phone-cleanup')
+        assert.match(await page.textContent('#phone-cleanup'), /Ctrl\+C/)
+        await click('#phone-dismiss')
+        assert(await page.isHidden('#phone-cleanup'))
+        await click('#phone-toggle')
+        await page.waitForSelector('#phone-setup')
         await click('#phone-toggle')
         await page.waitForSelector('#phone-setup', { state: 'hidden' })
+        await page.waitForSelector('#phone-cleanup')
+        await click('#phone-dismiss')
         await action('config')
         await page.waitForSelector('#config-text')
         for (const format of ['desktop', 'editor', 'toml', 'command']) {
@@ -2292,6 +2310,23 @@ const run = async (engine) => {
         ])
         assert(await page.isHidden('[data-action=stop]'))
         checks.push(name + ' voice streaming, interruption, stale sessions, receipts and capture release')
+        await page.evaluate(() => {
+          lab.state.prefs.voice = 'fish_realtime'
+          lab.state.prefs.start_muted = true
+          lab.fire('settings', lab.state)
+          lab.pauseSwitch = true
+        })
+        await emit('voice_toggle', {})
+        await page.waitForFunction(() => lab.calls.filter((c) => c.op === 'voice_open').length === 2)
+        const id = (await calls('voice_open')).at(-1).data.id
+        await emit('fish_voice_restart', { id, voice: 'b'.repeat(32), reqId: 'switch' })
+        await page.waitForFunction(() => !!lab.finishSwitch)
+        await emit('halt', {})
+        await page.evaluate(() => lab.finishSwitch())
+        await page.waitForFunction(() => lab.calls.some((c) => c.op === 'ack' && c.data.reqId === 'switch'))
+        assert.equal((await calls('ack')).at(-1).data.acked, false)
+        assert.equal((await calls('voice_open')).length, 2)
+        checks.push(name + ' stop during a Fish voice change prevents reopening the mic')
       } else if (surface === 'confirm') {
         assert(await page.locator('[data-action=cancel]').evaluate((el) => el === document.activeElement))
         assert.equal(

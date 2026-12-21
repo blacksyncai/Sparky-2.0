@@ -10,6 +10,10 @@ export const phoneForm = () => `<div class="group" id="phone-panel">
     <p class="hint">Pair within five minutes. Keep the code private. Only use Tailscale Serve.</p>
   </div>
   <p class="hint" id="phone-end" hidden>Leave the phone page open. Press Ctrl+C in the terminal when done to close the private link.</p>
+  <div id="phone-cleanup" hidden>
+    <p class="hint" role="status">Session ended. If you started Tailscale Serve, press Ctrl+C in that terminal to close the private link.</p>
+    <button type="button" class="quiet" id="phone-dismiss">Dismiss</button>
+  </div>
   <div class="button-row"><button type="button" class="soft" id="phone-toggle">Pair phone</button></div>
 </div>`
 
@@ -17,6 +21,8 @@ export function phonePanel({ send, protect, notify }) {
   const toggle = $('#phone-toggle')
   const reveal = $('#phone-reveal')
   const code = $('#phone-code')
+  const cleanup = $('#phone-cleanup')
+  $('#phone-dismiss').onclick = () => { cleanup.hidden = true }
   let active = false,
     revision = 0,
     timer,
@@ -34,6 +40,7 @@ export function phonePanel({ send, protect, notify }) {
     try {
       const data = await send('phone', { action })
       if (version !== revision) return
+      const ended = active && !data.active
       active = data.active
       toggle.textContent = active ? 'End session' : 'Pair phone'
       $('#phone-status').textContent = !active
@@ -51,7 +58,11 @@ export function phonePanel({ send, protect, notify }) {
         reveal.textContent = 'Hide code'
         mask = setTimeout(conceal, 30000)
       }
-      if (!active && action === 'stop') notify('Session ended. Stop Tailscale Serve with Ctrl+C.')
+      if (active) cleanup.hidden = true
+      if (ended) {
+        cleanup.hidden = false
+        notify('Session ended. Stop Tailscale Serve with Ctrl+C.')
+      }
     } finally {
       if (version === revision && active)
         timer = setTimeout(() => sync().catch((error) => notify(error, true)), 2000)

@@ -60,6 +60,18 @@ try {
   await page.tap('#login button')
   await page.waitForSelector('#label')
   assert.equal(await page.inputValue('#code'), '')
+  // Simulate a reverse proxy losing the desktop. Never retry a click.
+  let offline = true
+  await page.route('**/api', (route) =>
+    offline && route.request().postDataJSON().action === 'status'
+      ? route.fulfill({ status: 502, body: 'Bad gateway' })
+      : route.continue(),
+  )
+  await page.getByText('Connection lost.', { exact: false }).waitFor()
+  assert(await page.isHidden('#send'))
+  assert.equal(await page.textContent('#error'), '')
+  offline = false
+  await page.getByText('Connected', { exact: true }).waitFor()
   await page.fill('#label', 'Refresh Metrics')
   await page.tap('#send')
   await page.getByText('Waiting for approval on your computer').waitFor()
@@ -67,6 +79,22 @@ try {
   assert.equal(await page.evaluate(() => localStorage.length + sessionStorage.length), 0)
   await page.tap('#stop')
   await page.getByText('Stopped.', { exact: false }).waitFor()
+  // Advance the clock in a separate fixture so the real disconnect below
+  // still exercises the server's cancellation path.
+  const expired = await browser.newPage()
+  await expired.route('**/api', (route) =>
+    route.request().postDataJSON().action === 'pair'
+      ? route.fulfill({ json: { token: 'fixture' } })
+      : route.fulfill({ status: 502, body: 'Bad gateway' }),
+  )
+  await expired.clock.setFixedTime(new Date('2026-01-01T00:00:00Z'))
+  await expired.goto(url)
+  await expired.fill('#code', '000000000000')
+  await expired.click('#login button')
+  await expired.waitForSelector('#remote')
+  await expired.clock.setFixedTime(new Date('2026-01-01T00:00:31Z'))
+  await expired.waitForSelector('#closed', { timeout: 6000 })
+  await expired.close()
   await page.tap('#end')
   await page.getByText('Session ended').waitFor()
   assert.deepEqual(errors, [])

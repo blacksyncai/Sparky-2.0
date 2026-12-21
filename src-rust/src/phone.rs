@@ -45,9 +45,25 @@ impl Session {
 }
 struct Host {
     rt: Arc<Runtime>,
+    emergency_epoch: u64,
     port: u16,
     stop: CancellationToken,
     session: Mutex<Session>,
+}
+impl Host {
+    fn active(&self, session: &Session, now: Instant) -> bool {
+        // An emergency stop invalidates the pairing itself, including during
+        // the interval before the listener's next timeout check.
+        if self.stop.is_cancelled()
+            || self.rt.lock.emergencies() != self.emergency_epoch
+            || session.expired(now)
+            || !allowed(&self.rt)
+        {
+            self.stop.cancel();
+            return false;
+        }
+        true
+    }
 }
 pub struct Server(Arc<Host>);
 impl Drop for Server {
@@ -57,13 +73,14 @@ impl Drop for Server {
 }
 impl Server {
     pub fn active(&self) -> bool {
-        !self.0.stop.is_cancelled() && !self.0.session.lock().unwrap().expired(Instant::now())
+        self.0
+            .active(&self.0.session.lock().unwrap(), Instant::now())
     }
     pub fn status(&self, reveal: bool) -> Value {
-        if !self.active() {
+        let s = self.0.session.lock().unwrap();
+        if !self.0.active(&s, Instant::now()) {
             return json!({"active":false});
         }
-        let s = self.0.session.lock().unwrap();
         let paired = s.credentials.is_some();
         json!({"active":true,"port":self.0.port,"paired":paired,
                "code":(reveal && !paired).then_some(&s.code)})
@@ -136,8 +153,7 @@ async fn api(
     let from = audience(&headers, host.port).ok_or(Code::FORBIDDEN)?;
     let mut s = host.session.lock().unwrap();
     let now = Instant::now();
-    if host.stop.is_cancelled() || s.expired(now) || !allowed(&host.rt) {
-        host.stop.cancel();
+    if !host.active(&s, now) {
         return Err(Code::GONE);
     }
     if let Command::Pair { code } = cmd {
@@ -172,11 +188,11 @@ async fn api(
                 return Err(Code::TOO_MANY_REQUESTS);
             }
             if label.is_empty()
-                || label.len() > 160
+                || label.encode_utf16().count() > 80
                 || label.trim() != label
                 || !label
                     .chars()
-                    .all(|c| c.is_alphanumeric() || " +_-.&'’()".contains(c))
+                    .all(|c| c.is_alphanumeric() || " +_-.&'’()…".contains(c))
             {
                 return Err(Code::BAD_REQUEST);
             }
@@ -308,6 +324,7 @@ fn browser() -> Router<Arc<Host>> {
 }
 
 pub async fn start(rt: Arc<Runtime>) -> Result<Server> {
+    let emergency_epoch = rt.lock.emergencies();
     ensure!(
         allowed(&rt),
         "Choose Safety mode, enable desktop access and turn off Device only before pairing."
@@ -316,6 +333,7 @@ pub async fn start(rt: Arc<Runtime>) -> Result<Server> {
     let now = Instant::now();
     let host = Arc::new(Host {
         rt,
+        emergency_epoch,
         port: listener.local_addr()?.port(),
         stop: CancellationToken::new(),
         session: Mutex::new(Session {
@@ -347,8 +365,7 @@ pub async fn start(rt: Arc<Runtime>) -> Result<Server> {
                     _ = stop.cancelled() => break,
                     _ = tokio::time::sleep(Duration::from_secs(1)) => (),
                 }
-                if watcher.session.lock().unwrap().expired(Instant::now()) || !allowed(&watcher.rt)
-                {
+                if !watcher.active(&watcher.session.lock().unwrap(), Instant::now()) {
                     break;
                 }
             }

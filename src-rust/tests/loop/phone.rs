@@ -164,6 +164,28 @@ async fn phone_fails_closed_on_ambiguous_targets_or_revoke() {
     }
 }
 #[tokio::test]
+async fn double_escape_revokes_an_unused_code_and_an_active_phone() {
+    let lab = Lab::new(Default::default(), 0, false);
+    for paired in [false, true] {
+        let server = phone::start(lab.rt.clone()).await.unwrap();
+        let base = origin(&server);
+        if paired {
+            request(
+                &base,
+                "",
+                json!({"action":"pair","code":server.status(true)["code"]}),
+            )
+            .await;
+        }
+        lab.rt.lock.input(true, 2000);
+        lab.rt.lock.input(true, 2100);
+        assert_eq!(server.status(true), json!({"active":false}));
+        assert!(!server.active());
+        assert_eq!(lab.count(), 0);
+    }
+}
+
+#[tokio::test]
 async fn wrong_codes_lock_pairing() {
     let lab = Lab::new(Default::default(), 0, false);
     let server = phone::start(lab.rt.clone()).await.unwrap();

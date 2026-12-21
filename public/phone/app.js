@@ -45,6 +45,7 @@ async function call(action, data = {}) {
     if (action === 'disconnect' || closed) return closeSession()
     if (response.status === 410 || (token && response.status === 401)) return closeSession()
     if (!response.ok) {
+      if (response.status >= 500 || action === 'status') throw Error('Connection lost')
       $('#error').textContent =
         action === 'pair'
           ? 'Check the code or start a new pairing on your computer.'
@@ -52,7 +53,9 @@ async function call(action, data = {}) {
             ? 'Session limit reached. Disconnect and pair again.'
             : response.status === 409
               ? 'Request changed. Check its status before trying again.'
-              : 'Use a short button name with letters, numbers and spaces.'
+              : action === 'click' && response.status === 400
+                ? 'Use a short button name with letters, numbers and spaces.'
+                : 'Request failed. Check your computer before retrying.'
       return
     }
     const result = await response.json()
@@ -78,6 +81,7 @@ async function call(action, data = {}) {
       return closeSession()
     if (!token) $('#error').textContent = 'Connection lost. Check the private link on your computer.'
     else {
+      $('#error').textContent = ''
       $('#status').textContent = 'Connection lost. Checking status…'
       $('#send').hidden = true
     }
