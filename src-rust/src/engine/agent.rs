@@ -132,12 +132,33 @@ fn has_followup(goal: &str) -> bool {
 // A planner cannot claim a whole sequence finished after just opening
 // an app. Count explicit input verbs, without treating a requested summary
 // or a single "open the browser and search" as another physical action.
-fn required_actions(goal: &str) -> usize {
+fn required_actions(goal: &str, submissions: usize) -> usize {
     static INPUT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r"(?i)(?:^|\bthen\s+|\band\s+|;\s*)(?:(?:please|also)\s+)?(?:double[ -]click|click|tap|type|paste|press|drag|scroll)\s+").unwrap()
     });
     let clean = navigation::without_prefix(goal);
-    let n = INPUT.find_iter(&clean).count();
+    let mut n = 0;
+    let mut typed = false;
+    let mut remaining = submissions;
+    for verb in INPUT.find_iter(&clean) {
+        let action = verb.as_str().trim_end().to_ascii_lowercase();
+        let key = clean[verb.end()..]
+            .split(|c: char| !c.is_alphabetic())
+            .next()
+            .unwrap_or("");
+        // A submitted Type already presses Enter. Count that explicit pair
+        // once without changing the physical gesture index or step limit.
+        if remaining > 0
+            && typed
+            && action.ends_with("press")
+            && (key.eq_ignore_ascii_case("enter") || key.eq_ignore_ascii_case("return"))
+        {
+            remaining -= 1;
+        } else {
+            n += 1;
+        }
+        typed = action.ends_with("type") || action.ends_with("paste");
+    }
     (n + usize::from(wants_navigation(&clean))).max(1)
 }
 /// Only a named app followed by an explicit input can supply its own
@@ -267,6 +288,7 @@ impl Run<'_> {
         let mut expected = None;
         let mut waits = 0;
         let mut count = 0;
+        let mut submissions = 0;
         let mut last_verified = false;
         let mut moved = 0;
         let current_view = references_current_view(goal);
@@ -448,7 +470,7 @@ impl Run<'_> {
                         count > 0,
                         "The execution model stopped without taking any action."
                     );
-                    if count < required_actions(goal)
+                    if count < required_actions(goal, submissions)
                         && turn < 12
                         && !history.last().is_some_and(|s| s.starts_with("Incomplete:"))
                     {
@@ -458,7 +480,7 @@ impl Run<'_> {
                         }
                         continue;
                     }
-                    ensure!(count >= required_actions(goal),
+                    ensure!(count >= required_actions(goal, submissions),
                         "The execution model stopped before completing all requested steps. Check the current window.");
                     if !last_verified {
                         self.log(
@@ -542,7 +564,8 @@ impl Run<'_> {
                         return Ok(receipt.value);
                     }
                     let Some(pid) = receipt.pid else {
-                        if has_followup(goal) || !navigation_first || required_actions(goal) > 1 {
+                        if has_followup(goal) || !navigation_first || required_actions(goal, 0) > 1
+                        {
                             self.log(
                                 "unverified",
                                 "Task unfinished",
@@ -757,6 +780,9 @@ impl Run<'_> {
                 return Ok(
                     json!({"answer":"I typed the text in TextEdit and verified it.","steps":1,"verified":true}),
                 );
+            }
+            if matches!(action.gesture, Gesture::Type { submit: true, .. }) {
+                submissions += 1;
             }
             last_verified = verified_change;
             if !(c.p.pixels || c.p.thumbnails) {
@@ -1038,6 +1064,19 @@ impl Run<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_submitted_type_covers_one_requested_enter_only() {
+        let goal = "Type hello and press Enter";
+        assert_eq!(required_actions(goal, 0), 2);
+        assert_eq!(required_actions(goal, 1), 1);
+        assert_eq!(
+            required_actions("Type hello and press Enter then press Enter", 1),
+            2
+        );
+        assert_eq!(required_actions("Type hello and press Tab", 1), 2);
+        assert_eq!(required_actions("Click Next then press Enter", 1), 2);
+    }
 
     #[test]
     fn textedit_requires_an_unambiguous_literal_and_single_document_area() {

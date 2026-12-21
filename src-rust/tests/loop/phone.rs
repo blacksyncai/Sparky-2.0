@@ -186,6 +186,33 @@ async fn double_escape_revokes_an_unused_code_and_an_active_phone() {
 }
 
 #[tokio::test]
+async fn a_paired_phone_cannot_request_a_click_in_yolo() {
+    let lab = Lab::new(Default::default(), 0, false);
+    let server = phone::start(lab.rt.clone()).await.unwrap();
+    let base = origin(&server);
+    let paired = request(
+        &base,
+        "",
+        json!({"action":"pair","code":server.status(true)["code"]}),
+    )
+    .await;
+    lab.rt.select_mode(Mode::Yolo, false).unwrap();
+    let result = send(
+        &base,
+        paired["token"].as_str().unwrap(),
+        json!({"action":"click","sequence":0,"label":"Refresh Metrics"}),
+    )
+    .send()
+    .await;
+    if let Ok(response) = result {
+        assert_eq!(response.status(), 410);
+    }
+    assert!(!server.active());
+    assert!(lab.rt.card().is_none());
+    assert_eq!(lab.count(), 0);
+}
+
+#[tokio::test]
 async fn wrong_codes_lock_pairing() {
     let lab = Lab::new(Default::default(), 0, false);
     let server = phone::start(lab.rt.clone()).await.unwrap();

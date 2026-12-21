@@ -1494,7 +1494,7 @@ impl Runtime {
             }
             _ => "",
         };
-        json!({"prefs":p,"executor":p.executor(),"settings_id":signature(&p),"keys":k.status(),"sources":k.sources(),"router_key":k.present("openrouter"),"local_key_tested":k.tested_local_key(&p).is_some(),"mode":*self.mode.lock().unwrap(),"state":self.lock.state(),
+        json!({"prefs":p,"settings_recovery":p.recovery,"executor":p.executor(),"settings_id":signature(&p),"keys":k.status(),"sources":k.sources(),"router_key":k.present("openrouter"),"local_key_tested":k.tested_local_key(&p).is_some(),"mode":*self.mode.lock().unwrap(),"state":self.lock.state(),
                "permissions":self.device.permissions(),"cost":self.store.today().unwrap_or_default(),"claude_token":k.present("claude"),"needs":needs,"appearance":crate::theme::appearance(p.theme)})
     }
     pub async fn interruptible<T>(
@@ -1658,6 +1658,7 @@ impl Runtime {
             "Sensitive or untrusted text cannot be stored or searched"
         );
         let vec = if p.embedding && !q.is_empty() {
+            p.require_network()?;
             providers::embedding(&self.http, &k, q).await?
         } else {
             vec![]
@@ -1865,6 +1866,10 @@ impl Runtime {
             id.len() <= 100 && !id.is_empty() && goal.len() <= 4096 && !goal.trim().is_empty(),
             "Enter a short goal"
         );
+        // Classification can take seconds and runs before a desktop ticket
+        // exists. Observe both stop paths across that gap.
+        let mut stops = self.stop_events.subscribe();
+        let emergency = self.lock.emergencies();
         let said = goal.trim();
         let trace = Arc::new(crate::trace::Trace::default());
         // When no local rule recognizes the wording, ask the intent
@@ -1899,11 +1904,21 @@ impl Runtime {
                     .unwrap_or_default(),
                 ..Default::default()
             };
-            crate::trace::scope(
+            let classify = crate::trace::scope(
                 trace.clone(),
                 Box::pin(self.brain.understand(&session, said, &context)),
-            )
-            .await
+            );
+            tokio::pin!(classify);
+            loop {
+                let changed = self.lock.notified();
+                ensure!(self.lock.emergencies() == emergency, "Stopped");
+                tokio::select! {
+                    biased;
+                    _ = stops.changed() => bail!("Stopped"),
+                    _ = changed => continue,
+                    answer = &mut classify => break answer,
+                }
+            }
         } else {
             None
         };
@@ -2032,6 +2047,10 @@ impl Runtime {
                 .lock
                 .begin()
                 .context("Finish or stop your current task first")?;
+            if stops.has_changed().unwrap_or(true) || self.lock.emergencies() != emergency {
+                self.lock.finish(t);
+                bail!("Stopped");
+            }
             // These routes use the browser's open commands. Mouse motion
             // cannot interfere with their input, and each launch checks focus.
             if resume_grok || post_tabs.is_some() {
@@ -2885,13 +2904,17 @@ impl Run<'_> {
                                     .then(snapshot)
                                     .flatten();
                                 dev.dispatch(&win, &action, &lock, t)?;
-                                Ok(!new_tab
-                                    || before
+                                Ok(new_tab
+                                    && before
                                         .is_some_and(|ids| post_tabs::one_new_tab(&ids, snapshot)))
                             })
                             .await??;
                             if !confirmed {
-                                let msg = "Sent the new-tab shortcut once. I couldn’t confirm exactly one new tab in the original window. Check the tab bar before trying again.";
+                                let msg = if new_tab {
+                                    "Sent the new-tab shortcut once. I couldn’t confirm exactly one new tab in the original window. Check the tab bar before trying again."
+                                } else {
+                                    "Sent the shortcut once. Check the active window to confirm the result."
+                                };
                                 self.log("unverified", msg, "Direct procedure", None, None, None)?;
                                 return Ok(json!({"answer":msg,"message":msg,"verified":false}));
                             }

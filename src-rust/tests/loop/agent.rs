@@ -1065,6 +1065,45 @@ async fn unstructured_pages_use_only_observed_link_ids() {
 }
 
 #[tokio::test]
+async fn first_results_exclude_navigation_and_unstructured_links() {
+    let mut links = vec![
+        BrowserLink {
+            navigation: true,
+            ..browser_link("https://board.example/home", "Home", 0, true)
+        },
+        browser_link("https://board.example/help", "Help", 0, false),
+    ];
+    let urls = [
+        "https://board.example/a",
+        "https://board.example/b",
+        "https://board.example/c",
+        "https://board.example/d",
+    ];
+    for url in urls {
+        links.push(browser_link(url, "Result", 0, true));
+    }
+    let lab = Scenario::new(
+        Device {
+            browser_fixture: Some(("https://board.example/search", links)),
+            ..Default::default()
+        },
+        vec![],
+        screen(),
+    );
+    *lab.rt.mode.lock().unwrap() = Mode::Yolo;
+    let result = lab
+        .run("Open the first three results in new tabs")
+        .await
+        .unwrap();
+    assert_eq!(result["opened"], 3);
+    let opened = lab.d.destinations.lock().unwrap();
+    assert_eq!(
+        opened.iter().map(|v| v.0.as_str()).collect::<Vec<_>>(),
+        urls[..3]
+    );
+}
+
+#[tokio::test]
 async fn all_links_on_the_current_page_skip_credential_and_non_web_destinations() {
     let source = "http://board.example/search";
     let valid = "https://docs.example/guide#start";
@@ -2414,6 +2453,21 @@ async fn saved_browser_workflow_resolves_fresh_links_and_keeps_follow_up_in_scop
         second.d.browser_page(false).unwrap().unwrap().tab_ids,
         [1, 99]
     );
+}
+
+#[tokio::test]
+async fn an_accepted_shortcut_alone_does_not_verify_a_screen_change() {
+    let lab = Scenario::new(
+        Device {
+            shortcut_tabs: Some(Mutex::default()),
+            ..Default::default()
+        },
+        vec![],
+        screen(),
+    );
+    let result = lab.run("Scroll down").await.unwrap();
+    assert_eq!(lab.clicks(), 1);
+    assert_eq!(result["verified"], false);
 }
 
 #[tokio::test]

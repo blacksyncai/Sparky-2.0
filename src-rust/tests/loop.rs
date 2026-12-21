@@ -232,12 +232,26 @@ impl DesktopDriver for TestWindow {
     }
 }
 struct Decisions {
+    classifying: tokio::sync::Notify,
     calls: AtomicUsize,
     delay: u64,
     escalate: bool,
 }
 #[async_trait]
 impl Brain for Decisions {
+    async fn understand(
+        &self,
+        _: &Session<'_>,
+        goal: &str,
+        _: &reflexdesk::workflow::PlanningContext,
+    ) -> Option<Understood> {
+        if goal == "Find my weekly metrics" {
+            self.classifying.notify_one();
+            std::future::pending().await
+        } else {
+            None
+        }
+    }
     async fn route(
         &self,
         _: &Session<'_>,
@@ -292,6 +306,7 @@ impl Lab {
         let temp = tempfile::tempdir().unwrap();
         let d = Arc::new(win);
         let b = Arc::new(Decisions {
+            classifying: Default::default(),
             calls: AtomicUsize::new(0),
             delay,
             escalate,
@@ -337,6 +352,59 @@ impl Lab {
         self.d.writes.load(SeqCst)
     }
 }
+#[tokio::test]
+async fn stopping_during_classification_prevents_a_late_desktop_task() {
+    for escape in [false, true] {
+        let lab = Lab::new(Default::default(), 0, false);
+        *lab.rt.mode.lock().unwrap() = Mode::Yolo;
+        let rt = lab.rt.clone();
+        let task = tokio::spawn(async move {
+            rt.run(
+                "classify".into(),
+                "Find my weekly metrics".into(),
+                Origin::Local,
+            )
+            .await
+        });
+        tokio::time::timeout(Duration::from_secs(3), lab.b.classifying.notified())
+            .await
+            .unwrap();
+        if escape {
+            lab.rt.lock.input(true, 100);
+            lab.rt.lock.input(true, 300);
+        } else {
+            lab.rt.stop();
+        }
+        let result = tokio::time::timeout(Duration::from_secs(2), task)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(result.unwrap_err().to_string(), "Stopped");
+        assert_eq!(lab.rt.lock.state(), "idle");
+        assert_eq!(lab.count(), 0);
+    }
+}
+
+#[tokio::test]
+async fn opting_into_routine_client_actions_never_authorizes_a_send() {
+    let lab = Lab::new(
+        TestWindow {
+            external: true,
+            ..Default::default()
+        },
+        0,
+        false,
+    );
+    lab.rt.prefs.write().unwrap().client_yolo = true;
+    lab.rt.select_mode(Mode::Yolo, false).unwrap();
+    let job = lab.start(Origin::Mcp);
+    let review = lab.pending().await;
+    assert_eq!(lab.count(), 0);
+    lab.rt.respond(&review.nonce, false).unwrap();
+    assert!(job.await.unwrap().is_err());
+    assert_eq!(lab.count(), 0);
+}
+
 #[tokio::test]
 async fn yolo_skips_local_and_voice_review_but_never_the_client_card() {
     for origin in [Origin::Local, Origin::Voice, Origin::Mcp] {
@@ -906,6 +974,19 @@ async fn browser_guard_only_stops_matching_desktop_requests() {
             .unwrap();
         assert_eq!(resp["error"]["code"], -32602);
     }
+    for (auth, expected) in [(&bridge.guard[..], 204), ("invalid", 401)] {
+        assert_eq!(
+            post("guard")
+                .bearer_auth(auth)
+                .json(&json!({"check":true}))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            expected
+        );
+    }
+    assert_eq!(lab.rt.lock.emergencies(), 0);
     let stop = json!({"blocked":true,"title":"Weekly"});
     assert_eq!(
         post("guard")
