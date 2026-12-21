@@ -1030,7 +1030,11 @@ impl Voice {
                                     }
                                 }
                                 Some(body) = audio_rx.recv() => {
-                                    last_activity = tokio::time::Instant::now();
+                                    // The worklet emits packets even in silence. Only a
+                                    // deliberate release counts as activity on this queue.
+                                    if body["realtimeInput"]["audioStreamEnd"] == true {
+                                        last_activity = tokio::time::Instant::now();
+                                    }
                                     timeout(VOICE_WRITE_TIMEOUT, writer.send(Message::Text(body.to_string().into())))
                                         .await
                                         .context("Voice audio send timed out")??;
