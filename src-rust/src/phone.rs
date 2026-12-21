@@ -6,8 +6,8 @@ use axum::{
     extract::{DefaultBodyLimit, State},
     http::{HeaderMap, StatusCode as Code},
     middleware::{self, Next},
-    response::{Html, Response},
-    routing::{get, post},
+    response::Response,
+    routing::post,
     Json, Router,
 };
 use serde::Deserialize;
@@ -190,8 +190,10 @@ async fn api(
                 // Dropping only this run releases its own ticket and review.
                 // Never route a phone stop to Runtime::stop (global).
                 let phase = tokio::select! { biased;
-                    _=cancel.cancelled()=>"stopped",
-                    res=Box::pin(owner.rt.phone_button(id,label))=>if res.is_ok() {"finished"} else {"check"},
+                    _ = cancel.cancelled() => "stopped",
+                    result = Box::pin(owner.rt.phone_button(id, label)) => {
+                        if result.is_ok() { "finished" } else { "check" }
+                    }
                 };
                 let mut state = owner.session.lock().unwrap();
                 state.running = None;
@@ -223,14 +225,88 @@ async fn api(
 }
 
 async fn protect(req: axum::extract::Request, next: Next) -> Response {
+    const POLICY: &str = concat!(
+        "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; ",
+        "img-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"
+    );
     let mut res = next.run(req).await;
-    for (key,value) in [
-        ("content-security-policy","default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"),
-        ("permissions-policy","microphone=(), camera=(), geolocation=()"),
-        ("referrer-policy","no-referrer"),("x-content-type-options","nosniff"),("cache-control","no-store"),
-    ] {res.headers_mut().insert(key, axum::http::HeaderValue::from_static(value));}
+    for (key, value) in [
+        ("content-security-policy", POLICY),
+        (
+            "permissions-policy",
+            "microphone=(), camera=(), geolocation=()",
+        ),
+        ("referrer-policy", "no-referrer"),
+        ("x-content-type-options", "nosniff"),
+        ("cache-control", "no-store"),
+    ] {
+        res.headers_mut()
+            .insert(key, axum::http::HeaderValue::from_static(value));
+    }
     res
 }
+
+// Only the companion and these public assets are reachable from the phone.
+// Never mount the desktop bundle or expose its IPC entry point.
+#[cfg(feature = "desktop")]
+fn browser() -> Router<Arc<Host>> {
+    use axum::routing::get;
+    let mut router = Router::new();
+    for (path, mime, bytes) in [
+        (
+            "/",
+            "text/html; charset=utf-8",
+            include_bytes!("../../phone-dist/index.html").as_slice(),
+        ),
+        (
+            "/app.js",
+            "text/javascript; charset=utf-8",
+            include_bytes!("../../phone-dist/app.js"),
+        ),
+        (
+            "/style.css",
+            "text/css; charset=utf-8",
+            include_bytes!("../../phone-dist/style.css"),
+        ),
+        (
+            "/fonts.txt",
+            "text/plain; charset=utf-8",
+            include_bytes!("../../phone-dist/fonts.txt"),
+        ),
+        (
+            "/brand.svg",
+            "image/svg+xml",
+            include_bytes!("../../dist/brand.svg"),
+        ),
+        (
+            "/geist.woff2",
+            "font/woff2",
+            include_bytes!("../../dist/geist.woff2"),
+        ),
+        (
+            "/geist-mono.woff2",
+            "font/woff2",
+            include_bytes!("../../dist/geist-mono.woff2"),
+        ),
+        (
+            "/display-normal.woff2",
+            "font/woff2",
+            include_bytes!("../../dist/display-normal.woff2"),
+        ),
+        (
+            "/display-italic.woff2",
+            "font/woff2",
+            include_bytes!("../../dist/display-italic.woff2"),
+        ),
+    ] {
+        router = router.route(
+            path,
+            get(move || async move { ([("content-type", mime)], bytes) }),
+        );
+    }
+    router
+}
+
 pub async fn start(rt: Arc<Runtime>) -> Result<Server> {
     ensure!(
         allowed(&rt),
@@ -253,38 +329,11 @@ pub async fn start(rt: Arc<Runtime>) -> Result<Server> {
             running: None,
         }),
     });
-    let router = Router::new()
-        .route(
-            "/",
-            get(|| async { Html(include_str!("phone/index.html")) }),
-        )
-        .route(
-            "/app.js",
-            get(|| async {
-                (
-                    [("content-type", "text/javascript")],
-                    include_str!("phone/app.js"),
-                )
-            }),
-        )
-        .route(
-            "/style.css",
-            get(|| async {
-                (
-                    [("content-type", "text/css")],
-                    include_str!("phone/style.css"),
-                )
-            }),
-        )
-        .route(
-            "/icon.png",
-            get(|| async {
-                (
-                    [("content-type", "image/png")],
-                    include_bytes!("../icons/icon.png").as_slice(),
-                )
-            }),
-        )
+    #[cfg(feature = "desktop")]
+    let router = browser();
+    #[cfg(not(feature = "desktop"))]
+    let router = Router::new();
+    let router = router
         .route("/api", post(api))
         .layer(DefaultBodyLimit::max(2048))
         .layer(middleware::from_fn(protect))
@@ -295,16 +344,18 @@ pub async fn start(rt: Arc<Runtime>) -> Result<Server> {
         let lifetime = async {
             loop {
                 tokio::select! {
-                    _=stop.cancelled()=>break,
-                    _=tokio::time::sleep(Duration::from_secs(1))=> {
-                        if watcher.session.lock().unwrap().expired(Instant::now()) || !allowed(&watcher.rt) {break;}
-                    }
+                    _ = stop.cancelled() => break,
+                    _ = tokio::time::sleep(Duration::from_secs(1)) => (),
+                }
+                if watcher.session.lock().unwrap().expired(Instant::now()) || !allowed(&watcher.rt)
+                {
+                    break;
                 }
             }
         };
         tokio::select! {
-            _=lifetime=>(),
-            _=axum::serve(listener,router).into_future()=>(),
+            _ = lifetime => (),
+            _ = axum::serve(listener, router).into_future() => (),
         }
         stop.cancel();
     });

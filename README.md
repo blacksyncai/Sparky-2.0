@@ -214,8 +214,6 @@ Turn on **Start calls muted** and save. During a call, press and hold the **Hold
 
 If a window is covered, focus changes or an approval expires, Hover explains what to check before you retry. It leaves the retry to you.
 
-The voice, setup and phone companion features draw on [Skydive Mobile's push-to-talk and help flows](https://github.com/kisara115522/Skydive-Mobile/tree/2a81232616eda1e65331849b193200f13cd7a58d). Hover implements them in its own audio and desktop controls.
-
 ### Phone companion (preview)
 
 Ask Hover to click one visible button from your phone. Hover matches the button name locally and shows an approval on the computer. The phone receives status only. It cannot see the screen, approve actions, enter text on the computer or stop unrelated tasks.
@@ -386,6 +384,8 @@ Delete the app, then remove what it stored.
 - **Research says to connect Firecrawl.** Research needs `FIRECRAWL_API_KEY`. Everything else works without it.
 
 ## Contributing and license
+
+[Skydive Mobile by kisara115522 and contributors](https://github.com/kisara115522/Skydive-Mobile/tree/2a81232616eda1e65331849b193200f13cd7a58d) inspired Hover’s hold-to-talk, setup guidance and paired phone controls. Hover implements these features in its own voice and desktop systems.
 
 Issues and pull requests are welcome, especially first-hand reports from Windows and from Linux desktops other than Hyprland. Read [CONTRIBUTING.md](CONTRIBUTING.md) and the [Code of Conduct](CODE_OF_CONDUCT.md).
 

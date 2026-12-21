@@ -295,6 +295,12 @@ enum DirectTool<'a> {
         display: u32,
     },
 }
+// Phone requests can name one button. They never enter the model planner.
+enum DesktopPlan<'a> {
+    Steps(&'a [Step]),
+    PhoneButton(&'a Step),
+}
+
 struct Run<'a> {
     id: String,
     ticket: u64,
@@ -2188,7 +2194,7 @@ impl Runtime {
                     // A literal label never goes through a planner, browser or tool router.
                     let step = Step { click: Some(ClickBinding::NamedButton), ..Step::new(goal) };
                     job.via = "Paired phone".into();
-                    job.desktop(&ctx, &[step], None, true).await
+                    job.desktop(&ctx, DesktopPlan::PhoneButton(&step), None).await
                 }else if let Some(title)=chrome_tab {
                     job.close_chrome_tab(&ctx,title).await
                 }else if let Some(question)=thread_prompt {
@@ -3105,7 +3111,8 @@ impl Run<'_> {
                     "Incomplete or oversized plan"
                 );
                 engine.event("plan",json!({"req_id":self.id,"steps":steps.iter().map(|s|c.k.redactor.display(&s.goal)).collect::<Vec<_>>()}));
-                self.desktop(c, &steps, initial_view, false).await
+                self.desktop(c, DesktopPlan::Steps(&steps), initial_view)
+                    .await
             }
             Lane::DirectToolWorkspace => {
                 let lower = goal.to_lowercase();
@@ -3212,10 +3219,13 @@ impl Run<'_> {
     async fn desktop(
         &mut self,
         c: &Session<'_>,
-        steps: &[Step],
+        plan: DesktopPlan<'_>,
         mut cached: Option<Frame>,
-        phone: bool,
     ) -> Result<Value> {
+        let steps = match plan {
+            DesktopPlan::Steps(steps) => steps,
+            DesktopPlan::PhoneButton(step) => std::slice::from_ref(step),
+        };
         let engine = self.engine;
         let mut previous: Option<String> = None;
         let mut verified_steps = 0;
@@ -3273,7 +3283,7 @@ impl Run<'_> {
                 };
                 self.ready().await?;
                 let mut now = Instant::now();
-                let mut pick = if phone {
+                let mut pick = if matches!(plan, DesktopPlan::PhoneButton(_)) {
                     let targets = s.click_candidates(&f)?;
                     let [target] = targets.as_slice() else {
                         bail!("Expected one visible button")
@@ -3299,7 +3309,7 @@ impl Run<'_> {
                     c.p.client_yolo,
                 );
                 f.clocks.safety += elapsed(now);
-                if phone {
+                if matches!(plan, DesktopPlan::PhoneButton(_)) {
                     let Verdict::Confirm(reason) = &mut verdict else {
                         bail!("Phone requests require local review")
                     };
@@ -3527,7 +3537,7 @@ impl Run<'_> {
                 };
                 let gone = f.lost_target(&after, &action.target);
                 let mut verified = gone;
-                if last && !gone && !phone {
+                if last && !gone && matches!(plan, DesktopPlan::Steps(_)) {
                     let mut view = after.clone();
                     c.k.redactor.sanitize(&mut view, c.p.pixels);
                     ensure!(!view.restricted, "Private screen after action");

@@ -64,6 +64,14 @@ npx playwright install chromium webkit
 npm run audit:ui -- artifacts/visual --contrast
 ```
 
+The phone companion uses the same theme and fonts, with a separate browser bundle. After changing either interface, run `npm run build` to refresh both bundles. To test pairing, theme changes, local approval and cancellation with a simulated desktop in mobile Chromium and WebKit, run the following from the repository root.
+
+```sh
+cargo test --locked --manifest-path src-rust/Cargo.toml --test loop phone::mobile_browsers -- --ignored
+```
+
+This uses loopback and disposable pairing codes. Physical phone connectivity over Tailscale needs a separate check.
+
 ## 4. macOS Native Objective-C Checks
 
 Verify microphone consent flow without touching system permissions or starting a device:

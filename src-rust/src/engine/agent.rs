@@ -338,7 +338,7 @@ impl Run<'_> {
                 );
                 self.ready().await?;
                 engine.event("plan",json!({"req_id":self.id,"steps":steps.iter().map(|s|c.k.redactor.display(&s.goal)).collect::<Vec<_>>()}));
-                return self.desktop(c, &steps, observed, false).await;
+                return self.desktop(c, DesktopPlan::Steps(&steps), observed).await;
             }
             let start = Instant::now();
             let insertion = clean

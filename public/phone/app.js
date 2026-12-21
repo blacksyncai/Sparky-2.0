@@ -1,5 +1,7 @@
-'use strict'
-const $ = (id) => document.getElementById(id)
+import { $, all } from '../dom.js'
+import { startTheme } from '../theme.js'
+
+startTheme()
 const messages = {
   ready: 'Connected',
   running: 'Checking the active window…',
@@ -19,9 +21,9 @@ function closeSession() {
   closed = true
   token = ''
   clearTimeout(timer)
-  $('label').value = $('code').value = $('error').textContent = ''
-  $('pair').hidden = $('remote').hidden = true
-  $('closed').hidden = false
+  $('#label').value = $('#code').value = $('#error').textContent = ''
+  $('#pair').hidden = $('#remote').hidden = true
+  $('#closed').hidden = false
 }
 async function call(action, data = {}) {
   if (closed) return
@@ -43,7 +45,7 @@ async function call(action, data = {}) {
     if (action === 'disconnect' || closed) return closeSession()
     if (response.status === 410 || (token && response.status === 401)) return closeSession()
     if (!response.ok) {
-      $('error').textContent =
+      $('#error').textContent =
         action === 'pair'
           ? 'Check the code or start a new pairing on your computer.'
           : response.status === 429
@@ -58,26 +60,26 @@ async function call(action, data = {}) {
     lastSeen = Date.now()
     if (action === 'pair') {
       token = result.token
-      $('code').value = ''
-      $('pair').hidden = true
-      $('remote').hidden = false
+      $('#code').value = ''
+      $('#pair').hidden = true
+      $('#remote').hidden = false
       return
     }
     sequence = result.sequence
     pending = ['running', 'review'].includes(result.phase)
-    $('send').hidden = pending
-    $('stop').hidden = !pending
-    $('label').disabled = pending
+    $('#send').hidden = pending
+    $('#stop').hidden = !pending
+    $('#label').disabled = pending
     const message = messages[result.phase]
-    if ($('status').textContent !== message) $('status').textContent = message
+    if ($('#status').textContent !== message) $('#status').textContent = message
   } catch {
     if (action === 'status' && signal !== poll) return
     if (closed || action === 'disconnect' || (token && Date.now() - lastSeen >= 30000))
       return closeSession()
-    if (!token) $('error').textContent = 'Connection lost. Check the private link on your computer.'
+    if (!token) $('#error').textContent = 'Connection lost. Check the private link on your computer.'
     else {
-      $('status').textContent = 'Connection lost. Checking status…'
-      $('send').hidden = true
+      $('#status').textContent = 'Connection lost. Checking status…'
+      $('#send').hidden = true
     }
   } finally {
     clearTimeout(timeout)
@@ -86,22 +88,20 @@ async function call(action, data = {}) {
 let busy = false
 async function run(action, data) {
   if (busy || closed) return
+  clearTimeout(timer)
   if (action !== 'status') {
     busy = true
     poll?.abort()
     poll = null
-  }
-  clearTimeout(timer)
-  if (action !== 'status') {
-    $('error').textContent = ''
-    for (const b of document.querySelectorAll('button')) b.disabled = true
+    $('#error').textContent = ''
+    for (const b of all('button')) b.disabled = true
   }
   try {
     await call(action, data)
   } finally {
     if (action !== 'status') {
       busy = false
-      for (const b of document.querySelectorAll('button')) b.disabled = false
+      for (const b of all('button')) b.disabled = false
     }
     if (token && !busy) {
       clearTimeout(timer)
@@ -109,16 +109,16 @@ async function run(action, data) {
     }
   }
 }
-$('login').onsubmit = (e) => {
+$('#login').onsubmit = (e) => {
   e.preventDefault()
-  run('pair', { code: $('code').value.replaceAll(' ', '').toUpperCase() })
+  run('pair', { code: $('#code').value.replaceAll(' ', '').toUpperCase() })
 }
-$('request').onsubmit = (e) => {
+$('#request').onsubmit = (e) => {
   e.preventDefault()
-  if (!pending && !$('send').hidden) run('click', { sequence, label: $('label').value.trim() })
+  if (!pending && !$('#send').hidden) run('click', { sequence, label: $('#label').value.trim() })
 }
-$('stop').onclick = () => run('stop', { sequence })
-$('end').onclick = () => run('disconnect')
+$('#stop').onclick = () => run('stop', { sequence })
+$('#end').onclick = () => run('disconnect')
 window.addEventListener('pagehide', () => {
   if (token)
     fetch('/api', {

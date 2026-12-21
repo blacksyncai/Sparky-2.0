@@ -1,5 +1,4 @@
-export const $ = (s) => document.querySelector(s)
-export const all = (s) => [...document.querySelectorAll(s)]
+export { $, all } from './dom.js'
 export const safe = (v) =>
   String(v ?? '')
     .replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c])
