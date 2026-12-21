@@ -1756,6 +1756,29 @@ async fn untrusted_or_protected_views_never_reach_the_planner() {
     assert_eq!(lab.screens(), [true]);
 }
 #[tokio::test]
+async fn interrupted_approval_rechecks_the_planner_target_before_input() {
+    for moved in [false, true] {
+        let lab = Scenario::steps(
+            TestWindow {
+                external: true,
+                ..Default::default()
+            },
+            vec![click("Send Email"), done()],
+        );
+        let job = lab.start("Please click Send Email", Origin::Voice);
+        interrupt_after_approval(&lab.rt, &lab.d.window, lab.review().await).await;
+        lab.d.window.moved.store(moved, SeqCst);
+        assert!(lab.rt.resume());
+        let result = tokio::time::timeout(Duration::from_secs(4), job)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(result.is_ok(), !moved, "{result:?}");
+        assert_eq!(lab.clicks(), usize::from(!moved));
+    }
+}
+
+#[tokio::test]
 async fn approval_is_bound_to_the_screen_seen_by_the_planner() {
     let lab = Scenario::steps(
         TestWindow {

@@ -2608,7 +2608,55 @@ impl Run<'_> {
         );
         Ok(())
     }
-    async fn review(&self, card: Review) -> Result<()> {
+    // The approval belongs to the original target. Physical input can pause
+    // a run while the OS is focusing or scanning. Wait for explicit Resume
+    // and start those checks over, even if Resume arrived during the scan.
+    // Dispatch stays outside this loop: never repeat a possibly sent action.
+    async fn before_input(
+        &mut self,
+        window: &WindowInfo,
+        action: &Action,
+        approval_deadline: Option<Instant>,
+        verify: impl Fn(&Frame) -> Result<()>,
+    ) -> Result<Frame> {
+        let check = async {
+            let engine = self.engine;
+            loop {
+                self.ready().await?;
+                let sequence = engine.lock.sequence();
+                let dev = engine.device.clone();
+                let pinned = window.clone();
+                tokio::task::spawn_blocking(move || dev.focus(&pinned)).await??;
+                let visual = matches!(action.target.role.as_str(), "grid" | "ocr");
+                let latest = self
+                    .agent_observation(visual, Some((window.pid, window.id)))
+                    .await?;
+                ensure!(!guard::private_frame(&latest), "Protected window excluded");
+                verify(&latest)?;
+                let validation = platform::validate(&latest, action, &engine.lock, self.ticket);
+                if !engine.lock.live(self.ticket) || engine.lock.sequence() != sequence {
+                    continue;
+                }
+                validation?;
+                self.check_drive_mode()?;
+                return Ok(latest);
+            }
+        };
+        if let Some(deadline) = approval_deadline {
+            let frame = tokio::time::timeout_at(deadline.into(), check)
+                .await
+                .context("Approval expired. Repeat the task.")??;
+            ensure!(
+                Instant::now() < deadline,
+                "Approval expired. Repeat the task."
+            );
+            Ok(frame)
+        } else {
+            check.await
+        }
+    }
+    async fn review(&self, card: Review) -> Result<Instant> {
+        let deadline = Instant::now() + Duration::from_secs(REVIEW_TTL);
         let (tx, rx) = oneshot::channel();
         ensure!(
             self.engine.lock.reviewing(self.ticket),
@@ -2621,11 +2669,14 @@ impl Run<'_> {
             answer: tx,
         });
         self.engine.event("review", json!(card));
-        let approved = tokio::time::timeout(Duration::from_secs(REVIEW_TTL), rx)
+        let approved = tokio::time::timeout_at(deadline.into(), rx)
             .await
             .context("Approval timed out")??;
         ensure!(approved, "Action cancelled");
-        self.ready().await
+        tokio::time::timeout_at(deadline.into(), self.ready())
+            .await
+            .context("Approval expired. Repeat the task.")??;
+        Ok(deadline)
     }
     async fn process(
         &mut self,
@@ -3310,7 +3361,7 @@ impl Run<'_> {
                     );
                 }
                 engine.device.require_control()?;
-                if let Verdict::Confirm(reason) = &verdict {
+                let deadline = if let Verdict::Confirm(reason) = &verdict {
                     let card = Review {
                         nonce: Uuid::new_v4().to_string(),
                         req_id: self.id.clone(),
@@ -3334,39 +3385,38 @@ impl Run<'_> {
                     };
                     self.log("review", &title, reason, Some(&f), Some(&pick), Some(rect))?;
                     let opened = Instant::now();
-                    self.review(card).await?;
+                    let deadline = self.review(card).await?;
                     if let Some(t) = self.tick.as_mut() {
                         *t += opened.elapsed();
                     }
-                }
-                self.ready().await?;
+                    Some(deadline)
+                } else {
+                    None
+                };
                 let started = Instant::now();
-                let dev = engine.device.clone();
-                let window = raw.clone();
-                tokio::task::spawn_blocking(move || dev.focus(&window)).await??;
-                let latest = engine
-                    .observe(matches!(action.target.role.as_str(), "grid" | "ocr"))
+                let latest = self
+                    .before_input(&raw, &action, deadline, |latest| {
+                        ensure!(
+                            (original == latest.identity()
+                                || (verdict == Verdict::Allow
+                                    && matches!(action.gesture, Gesture::Click)
+                                    && action.target.is_button_or_link()
+                                    && !f.source.contains("(partial)")
+                                    && !latest.source.contains("(partial)")
+                                    && !guard::private_frame(latest)
+                                    && content == latest.content_identity()))
+                                && guard::injection_region(latest).is_none(),
+                            "Screen changed. Discarded the action."
+                        );
+                        if matches!(action.target.role.as_str(), "grid" | "ocr") {
+                            ensure!(
+                                f.matches_visual(latest),
+                                "Visual target changed. Repeat the task."
+                            );
+                        }
+                        Ok(())
+                    })
                     .await?;
-                ensure!(
-                    (original == latest.identity()
-                        || (verdict == Verdict::Allow
-                            && matches!(action.gesture, Gesture::Click)
-                            && action.target.is_button_or_link()
-                            && !f.source.contains("(partial)")
-                            && !latest.source.contains("(partial)")
-                            && !guard::private_frame(&latest)
-                            && content == latest.content_identity()))
-                        && guard::injection_region(&latest).is_none(),
-                    "Screen changed. Discarded the action."
-                );
-                if matches!(action.target.role.as_str(), "grid" | "ocr") {
-                    ensure!(
-                        f.matches_visual(&latest),
-                        "Visual target changed. Repeat the task."
-                    );
-                }
-                platform::validate(&latest, &action, &engine.lock, self.ticket)?;
-                self.check_drive_mode()?;
                 f.clocks.safety += elapsed(started);
                 let dev = engine.device.clone();
                 let lock = engine.lock.clone();

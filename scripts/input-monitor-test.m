@@ -71,6 +71,14 @@ int main(void) {
         assert(!floatingPanelNeedsProof(NSFloatingWindowLevel, target, target));
         assert(!floatingPanelNeedsProof(NSFloatingWindowLevel, getpid(), target));
         assert(!floatingPanelNeedsProof(NSFloatingWindowLevel, 0, target));
+        CGRect display = CGRectMake(0, 0, 3840, 1080);
+        NSString *dock = @"com.apple.dock", *path = @"/System/Library/CoreServices/Dock.app";
+        assert(requiresSystemHitTest(20, display, display, dock, path));
+        assert(!requiresSystemHitTest(20, CGRectInset(display, 1, 0), display, dock, path));
+        assert(!requiresSystemHitTest(20, display, display, dock, @"/tmp/Dock.app"));
+        assert(!requiresSystemHitTest(20, display, display, @"other", path));
+        assert(!requiresSystemHitTest(21, display, display, dock, path));
+        assert(!requiresSystemHitTest(20, CGRectZero, CGRectZero, dock, path));
         rd_listen(pauseTask);
         assert(!created && !rd_drive_ready() && !(rd_permissions() & 22));
         inputGranted = failCreate = true;

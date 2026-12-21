@@ -15,6 +15,7 @@ use tokio::time::{sleep, Duration};
 #[derive(Default)]
 struct TestWindow {
     writes: AtomicUsize,
+    interrupt_scan: std::sync::Mutex<Option<Arc<Interlock>>>,
     chrome: bool,
     moved: AtomicBool,
     external: bool,
@@ -174,6 +175,11 @@ impl DesktopDriver for TestWindow {
                 },
                 ..Default::default()
             });
+        }
+        // Deliver a real interlock event after taking the snapshot, before
+        // the engine receives it. Never rely on timing a mouse movement.
+        if let Some(lock) = self.interrupt_scan.lock().unwrap().take() {
+            lock.event(false);
         }
         Ok(f)
     }
@@ -597,6 +603,52 @@ async fn approval_is_single_use_and_bound_to_action() {
     assert!(lab.start(Origin::Local).await.unwrap().is_err());
     assert_eq!(lab.count(), 1)
 }
+async fn interrupt_after_approval(rt: &Runtime, device: &TestWindow, card: Review) {
+    *device.interrupt_scan.lock().unwrap() = Some(rt.lock.clone());
+    rt.respond(&card.nonce, true).unwrap();
+    for _ in 0..200 {
+        if device.interrupt_scan.lock().unwrap().is_none() {
+            break;
+        }
+        sleep(Duration::from_millis(5)).await;
+    }
+    sleep(Duration::from_millis(30)).await;
+    assert_eq!(device.writes.load(SeqCst), 0);
+    assert_eq!(rt.lock.state(), "paused");
+    assert!(rt.respond(&card.nonce, true).is_err());
+}
+
+#[tokio::test]
+async fn interrupted_approval_waits_for_resume_and_rechecks_the_target() {
+    for change in ["same", "moved", "stop"] {
+        let lab = Lab::new(
+            TestWindow {
+                external: true,
+                ..Default::default()
+            },
+            0,
+            false,
+        );
+        let job = lab.start(Origin::Local);
+        interrupt_after_approval(&lab.rt, &lab.d, lab.pending().await).await;
+        assert!(!job.is_finished());
+        if change == "stop" {
+            lab.rt.lock.input(true, 100);
+            lab.rt.lock.input(true, 220);
+            assert!(!lab.rt.resume());
+        } else {
+            lab.d.moved.store(change == "moved", SeqCst);
+            assert!(lab.rt.resume());
+        }
+        let result = tokio::time::timeout(Duration::from_secs(4), job)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(result.is_ok(), change == "same", "{change}: {result:?}");
+        assert_eq!(lab.count(), usize::from(change == "same"));
+    }
+}
+
 #[tokio::test]
 async fn moved_target_discards_approval() {
     let lab = Lab::new(
@@ -1657,5 +1709,28 @@ async fn named_chrome_tab_does_not_inherit_an_approval_after_a_change() {
     lab.d.moved.store(true, SeqCst);
     lab.rt.respond(&review.nonce, true).unwrap();
     assert!(task.await.unwrap().is_err());
+    assert_eq!(lab.count(), 0);
+}
+
+#[tokio::test]
+#[ignore = "uses the real 45-second approval window"]
+async fn a_paused_approval_expires_without_sending_input() {
+    let lab = Lab::new(
+        TestWindow {
+            external: true,
+            ..Default::default()
+        },
+        0,
+        false,
+    );
+    let job = lab.start(Origin::Local);
+    interrupt_after_approval(&lab.rt, &lab.d, lab.pending().await).await;
+    let error = tokio::time::timeout(Duration::from_secs(REVIEW_TTL + 5), job)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap_err();
+    assert!(error.to_string().contains("Approval expired"), "{error}");
+    assert!(!lab.rt.resume());
     assert_eq!(lab.count(), 0);
 }

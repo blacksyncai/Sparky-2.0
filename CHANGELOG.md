@@ -2,6 +2,12 @@
 
 All notable changes to Hover are documented here.
 
+## [0.8.16] - 2026-12-21
+
+### Desktop control
+- When input interrupts the final click check after approval, Hover waits for Resume and rechecks the original target. The 45-second approval window still applies.
+- On Mac, Hover can verify a control beneath a display-sized Dock surface. Both Accessibility and AppKit must confirm the intended recipient. A window that intercepts the click still blocks input.
+
 ## [0.8.15] - 2026-12-21
 
 ### Chrome tabs and desktop control

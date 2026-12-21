@@ -772,7 +772,7 @@ impl Run<'_> {
             _ => bail!("No clear action was identified. No input sent."),
         }
         engine.device.require_control()?;
-        if let Verdict::Confirm(reason) = &verdict {
+        let deadline = if let Verdict::Confirm(reason) = &verdict {
             let card = Review {
                 nonce: Uuid::new_v4().to_string(),
                 req_id: self.id.clone(),
@@ -795,68 +795,68 @@ impl Run<'_> {
             };
             self.log("review", &title, reason, Some(f), Some(pick), Some(rect))?;
             let waiting = Instant::now();
-            self.review(card).await?;
+            let deadline = self.review(card).await?;
             if let Some(t) = self.tick.as_mut() {
                 *t += waiting.elapsed()
             }
+            Some(deadline)
         } else {
             engine.event(
                 "target",
                 json!({"phase":"target","step":self.step,"rect":rect}),
             );
-        }
-        self.ready().await?;
+            None
+        };
         let start = Instant::now();
-        let dev = engine.device.clone();
-        let window = f.window.clone();
-        tokio::task::spawn_blocking(move || dev.focus(&window)).await??;
         let visual = matches!(action.target.role.as_str(), "ocr" | "grid");
         let latest = self
-            .agent_observation(visual, Some((f.window.pid, f.window.id)))
-            .await?;
-        let same = if action.target.role == "GrokComposer" {
-            // Feeds and counters can refresh independently of this form. The native
-            // write additionally verifies focus, origin and exact value before Enter.
-            f.window == latest.window
-                && super::grok::composer(f)
-                    .zip(super::grok::composer(&latest))
-                    .is_some_and(|(a, b)| {
-                        a.rect == b.rect
-                            && a.role == b.role
-                            && a.label == b.label
-                            && a.rect == action.target.rect
-                    })
-        } else if verdict == Verdict::Allow
-            && matches!(action.gesture, Gesture::Click)
-            && action.target.is_button_or_link()
-            && !f.source.contains("(partial)")
-            && !latest.source.contains("(partial)")
-            && !guard::private_frame(f)
-            && !guard::private_frame(&latest)
-        {
-            let expected = f.content_identity();
-            if latest.content_identity() != expected {
-                // Replan only a geometry change. A different row, page or field
-                // must not inherit a previous selection.
-                let mut check = latest.clone();
-                if let Some(target) = check.targets.iter_mut().find(|t| t.id == action.target.id) {
-                    target.rect = action.target.rect;
-                    if check.content_identity() == expected {
-                        return Err(Moved.into());
+            .before_input(&f.window, action, deadline, |latest| {
+                let same = if action.target.role == "GrokComposer" {
+                    // Feeds and counters can refresh independently of this form. The native
+                    // write additionally verifies focus, origin and exact value before Enter.
+                    f.window == latest.window
+                        && super::grok::composer(f)
+                            .zip(super::grok::composer(latest))
+                            .is_some_and(|(a, b)| {
+                                a.rect == b.rect
+                                    && a.role == b.role
+                                    && a.label == b.label
+                                    && a.rect == action.target.rect
+                            })
+                } else if verdict == Verdict::Allow
+                    && matches!(action.gesture, Gesture::Click)
+                    && action.target.is_button_or_link()
+                    && !f.source.contains("(partial)")
+                    && !latest.source.contains("(partial)")
+                    && !guard::private_frame(f)
+                    && !guard::private_frame(latest)
+                {
+                    let expected = f.content_identity();
+                    if latest.content_identity() != expected {
+                        // Replan only a geometry change. A different row, page or field
+                        // must not inherit a previous selection.
+                        let mut check = latest.clone();
+                        if let Some(target) =
+                            check.targets.iter_mut().find(|t| t.id == action.target.id)
+                        {
+                            target.rect = action.target.rect;
+                            if check.content_identity() == expected {
+                                return Err(Moved.into());
+                            }
+                        }
+                        bail!("The target moved or the screen changed. I discarded the action.");
                     }
-                }
-                bail!("The target moved or the screen changed. I discarded the action.");
-            }
-            true
-        } else {
-            latest.identity() == f.identity() && (!visual || f.matches_visual(&latest))
-        };
-        ensure!(
-            same,
-            "The target moved or the screen changed. I discarded the action."
-        );
-        platform::validate(&latest, action, &engine.lock, self.ticket)?;
-        self.check_drive_mode()?;
+                    true
+                } else {
+                    latest.identity() == f.identity() && (!visual || f.matches_visual(latest))
+                };
+                ensure!(
+                    same,
+                    "The target moved or the screen changed. I discarded the action."
+                );
+                Ok(())
+            })
+            .await?;
         f.clocks.safety += elapsed(start);
         let (dev, lock, t, a) = (
             engine.device.clone(),

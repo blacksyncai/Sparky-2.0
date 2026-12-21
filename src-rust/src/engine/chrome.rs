@@ -110,40 +110,37 @@ impl Run<'_> {
             rect: target.rect,
             ..Default::default()
         });
-        match guard::judge(&frame, &step, &pick, self.mode, self.origin, false) {
-            Verdict::Allow => {}
+        let deadline = match guard::judge(&frame, &step, &pick, self.mode, self.origin, false) {
+            Verdict::Allow => None,
             Verdict::Confirm(reason) => {
                 self.log("review", &proposal, &reason, None, None, Some(target.rect))?;
-                self.review(Review {
-                    nonce: Uuid::new_v4().to_string(),
-                    req_id: self.id.clone(),
-                    label: proposal,
-                    context: "Google Chrome".into(),
-                    reason,
-                    details: "Close one tab. Unsaved work may be lost.".into(),
-                    probability: 0.,
-                    rect: target.rect,
-                    expires: review_expiry(),
-                })
-                .await?;
+                Some(
+                    self.review(Review {
+                        nonce: Uuid::new_v4().to_string(),
+                        req_id: self.id.clone(),
+                        label: proposal,
+                        context: "Google Chrome".into(),
+                        reason,
+                        details: "Close one tab. Unsaved work may be lost.".into(),
+                        probability: 0.,
+                        rect: target.rect,
+                        expires: review_expiry(),
+                    })
+                    .await?,
+                )
             }
             Verdict::Block(reason) => bail!("{reason}"),
             _ => bail!("Could not validate the Chrome tab."),
-        }
-        self.ready().await?;
-        let dev = engine.device.clone();
-        let pinned = window.clone();
-        tokio::task::spawn_blocking(move || dev.focus(&pinned)).await??;
-        let latest = self
-            .agent_observation(false, Some((window.pid, window.id)))
-            .await?;
-        ensure!(
-            latest.window == window && !guard::private_frame(&latest),
-            "Chrome window changed before closing. No input sent."
-        );
+        };
         let action = Action::resolve(&frame, &step, &pick)?;
-        platform::validate(&latest, &action, &engine.lock, self.ticket)?;
-        self.check_drive_mode()?;
+        self.before_input(&window, &action, deadline, |latest| {
+            ensure!(
+                latest.window == window,
+                "Chrome window changed before closing. No input sent."
+            );
+            Ok(())
+        })
+        .await?;
         let (dev, lock, ticket) = (engine.device.clone(), engine.lock.clone(), self.ticket);
         let pinned = window.clone();
         let name = title.to_owned();
