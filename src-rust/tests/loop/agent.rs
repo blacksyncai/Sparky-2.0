@@ -23,6 +23,9 @@ struct Device {
     switched_browser: bool,
     transient_blank: bool,
     grok: bool,
+    textedit: bool,
+    typed: AtomicBool,
+    text_result: Option<&'static str>,
     pending_post_frames: AtomicUsize,
     leave_after_first: bool,
     browser_fixture: Option<(&'static str, Vec<BrowserLink>)>,
@@ -72,6 +75,13 @@ impl DesktopDriver for Device {
             );
             assert_eq!(self.window.writes.load(SeqCst), 0);
         }
+        if self.textedit {
+            self.typed.store(
+                matches!(&action.gesture,
+                Gesture::Type { text, submit: false } if text == "hello from Hover"),
+                SeqCst,
+            );
+        }
         self.window.dispatch(w, action, lock, t)
     }
     fn observe(&self, pixels: bool) -> Result<Frame> {
@@ -80,6 +90,31 @@ impl DesktopDriver for Device {
             self.window.moved.store(true, SeqCst);
         }
         let mut f = self.window.observe(pixels)?;
+        if self.textedit {
+            f.window.app = "TextEdit".into();
+            if self.window.moved.load(SeqCst) {
+                f.window.id += 1;
+            }
+            f.window.title = "Fixture.txt".into();
+            f.source = "Accessibility (OCR unavailable)".into();
+            f.targets = vec![Target {
+                role: "AXTextArea".into(),
+                label: "Text field".into(),
+                editable: true,
+                rect: Rect {
+                    x: 0.,
+                    y: 32.,
+                    w: 656.,
+                    h: 384.,
+                },
+                ..Default::default()
+            }];
+            if self.typed.load(SeqCst) {
+                if let Some(value) = self.text_result {
+                    f.field_values.push(value.into());
+                }
+            }
+        }
         if self.changing_content && self.destinations.lock().unwrap().is_empty() {
             f.spans.push(Span {
                 text: format!("Row {read}"),
@@ -2487,5 +2522,72 @@ async fn named_app_switch_avoids_the_changing_source_and_checks_the_destination(
                 assert_eq!(result.unwrap()["verified"], true);
             }
         }
+    }
+}
+
+fn textedit(result: Option<&'static str>) -> Scenario {
+    Scenario::new(
+        Device {
+            textedit: true,
+            text_result: result,
+            ..Default::default()
+        },
+        vec![click("Text field"), done()],
+        screen(),
+    )
+}
+
+#[tokio::test]
+async fn textedit_literal_insertion() {
+    for goal in [
+        "Type hello from Hover",
+        "Write the words hello from Hover in this TextEdit document",
+    ] {
+        let lab = textedit(Some("hello from Hover"));
+        let job = lab.start(goal, Origin::Local);
+        let card = lab.review().await;
+        assert_eq!(card.label, "Type in Text field");
+        assert!(card.details.contains("hello from Hover"));
+        assert_eq!(lab.clicks(), 0);
+        interrupt_after_approval(&lab.rt, &lab.d.window, card).await;
+        assert!(lab.rt.resume());
+        let result = job.await.unwrap().unwrap();
+        assert_eq!(result["verified"], true);
+        assert_eq!(lab.clicks(), 1);
+        assert!(lab.d.typed.load(SeqCst));
+        assert!(lab.screens().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn textedit_rejects_cancellation_or_window_switch_before_input() {
+    for approve in [false, true] {
+        let lab = textedit(Some("hello from Hover"));
+        let job = lab.start("Type hello from Hover", Origin::Local);
+        let card = lab.review().await;
+        if approve {
+            lab.d.window.moved.store(true, SeqCst);
+        }
+        lab.rt.respond(&card.nonce, approve).unwrap();
+        assert!(job.await.unwrap().is_err());
+        assert_eq!(lab.clicks(), 0);
+    }
+}
+
+#[tokio::test]
+async fn textedit_never_retries_or_accepts_an_unrelated_edit() {
+    for value in [None, Some("different")] {
+        let lab = textedit(value);
+        let job = lab.start("Type hello from Hover", Origin::Local);
+        let card = lab.review().await;
+        lab.rt.respond(&card.nonce, true).unwrap();
+        assert!(job
+            .await
+            .unwrap()
+            .unwrap_err()
+            .to_string()
+            .contains("confirm a change"));
+        assert_eq!(lab.clicks(), 1);
+        assert!(lab.d.typed.load(SeqCst));
     }
 }

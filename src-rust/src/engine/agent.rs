@@ -45,6 +45,51 @@ fn named_next<'a>(goal: &str, done: usize, f: &'a Frame, pick: &Pick) -> Option<
             == 1)
         .then_some(t)
 }
+
+// Type already focuses its target. A separate click on an empty document
+// has no observable effect, so the no-repeat guard correctly stops there.
+fn textedit_area(f: &Frame) -> Option<&Target> {
+    if f.window.app != "TextEdit"
+        || !f.source.starts_with("Accessibility")
+        || f.source.contains("(partial)")
+        || f.restricted
+        || f.document.is_some()
+    {
+        return None;
+    }
+    let mut fields = f.targets.iter().filter(|t| t.editable);
+    let area = fields.next()?;
+    (fields.next().is_none()
+        && area.role == "AXTextArea"
+        && area.label == "Text field"
+        && !area.protected)
+        .then_some(area)
+}
+
+// Limit local binding to short literal words. Leave destinations, conditions,
+// references and follow-up actions to the normal planner.
+fn textedit_literal<'a>(goal: &'a str, f: &Frame) -> Option<(&'a str, String)> {
+    if !f.field_digest.is_empty() || !f.field_values.is_empty() {
+        return None;
+    }
+    let area = textedit_area(f)?;
+    static LITERAL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)^(?:type ([a-z]+(?: [a-z]+)*)|write the words ([a-z]+(?: [a-z]+)*) in this textedit document)$").unwrap()
+    });
+    static RESERVED: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(concat!(
+            r"(?i)\b(?:in|into|to|on|at|here|there|if|unless|when|until|before|after|then|",
+            r"and|or|but|not|never|except|without|instead|only|while|my|your|this|that|it|",
+            r"these|those|clipboard|password|secret|send|submit|press|enter|click|open|close|",
+            r"paste|save|delete|repeat|twice|again|using|selected|previous|above|below)\b"
+        ))
+        .unwrap()
+    });
+    let parts = LITERAL.captures(goal)?;
+    let text = parts.get(1).or_else(|| parts.get(2))?.as_str();
+    (text.len() <= 64 && !RESERVED.is_match(text)).then(|| (text, area.id.clone()))
+}
+
 /// The `done`-th directive of the request, when the whole request is free of
 /// conditions and that directive is a plain click or tap. Returns its label.
 fn click_directive(goal: &str, done: usize) -> Option<String> {
@@ -296,7 +341,22 @@ impl Run<'_> {
                 return self.desktop(c, &steps, observed).await;
             }
             let start = Instant::now();
-            let (mv, suggestion) = {
+            let insertion = clean
+                .as_ref()
+                .filter(|_| turn == 1 && self.origin == Origin::Local && self.mode == Mode::Drive)
+                .and_then(|f| textedit_literal(goal, f));
+            let (mv, suggestion) = if let Some((text, target)) = &insertion {
+                (
+                    AgentMove::Type {
+                        goal: "Type in the TextEdit document".into(),
+                        target: Some(target.clone()),
+                        text: (*text).into(),
+                        submit: false,
+                        reason: String::new(),
+                    },
+                    None,
+                )
+            } else {
                 let next = async {
                     let Some(view) = clean.as_ref() else {
                         return Ok(None);
@@ -676,8 +736,28 @@ impl Run<'_> {
             if let Some(preview) = result {
                 return Ok(preview);
             }
-            let (verified_change, after_frame) =
-                self.verify_agent_action(c, &mut f, &action, &pick).await?;
+            let (verified_change, after_frame) = self
+                .verify_agent_action(
+                    c,
+                    &mut f,
+                    &action,
+                    &pick,
+                    insertion.as_ref().map(|(text, _)| *text),
+                )
+                .await?;
+            if insertion.is_some() {
+                self.log(
+                    "complete",
+                    "Text verified in TextEdit",
+                    "",
+                    None,
+                    None,
+                    None,
+                )?;
+                return Ok(
+                    json!({"answer":"I typed the text in TextEdit and verified it.","steps":1,"verified":true}),
+                );
+            }
             last_verified = verified_change;
             if !(c.p.pixels || c.p.thumbnails) {
                 cached_after = Some(after_frame);
@@ -811,6 +891,12 @@ impl Run<'_> {
         let visual = matches!(action.target.role.as_str(), "ocr" | "grid");
         let latest = self
             .before_input(&f.window, action, deadline, |latest| {
+                if matches!(action.gesture, Gesture::Type { .. }) && textedit_area(f).is_some() {
+                    ensure!(
+                        textedit_area(latest).is_some(),
+                        "I could no longer verify the TextEdit document. No text sent."
+                    );
+                }
                 let same = if action.target.role == "GrokComposer" {
                     // Feeds and counters can refresh independently of this form. The native
                     // write additionally verifies focus, origin and exact value before Enter.
@@ -875,7 +961,9 @@ impl Run<'_> {
         before: &mut Frame,
         action: &Action,
         pick: &Pick,
+        literal: Option<&str>,
     ) -> Result<(bool, Frame)> {
+        let expected = literal.map(|text| signature([text]));
         let start = Instant::now();
         let original = before.content_identity();
         let mut last = None;
@@ -886,7 +974,13 @@ impl Run<'_> {
                 .agent_observation(false, Some((before.window.pid, before.window.id)))
                 .await?;
             let identity = after.content_identity();
-            if after.source.contains("(partial)") || identity == original {
+            if after.source.contains("(partial)")
+                || identity == original
+                || expected.as_ref().is_some_and(|digest| {
+                    &after.field_digest != digest
+                        || textedit_area(&after).is_none_or(|area| area.rect != action.target.rect)
+                })
+            {
                 last = None;
                 continue;
             }
@@ -938,5 +1032,54 @@ impl Run<'_> {
             Some(action.target.rect),
         )?;
         bail!("Input sent once. I couldn’t confirm a change and won’t repeat it.")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn textedit_requires_an_unambiguous_literal_and_single_document_area() {
+        let frame = Frame {
+            window: WindowInfo {
+                app: "TextEdit".into(),
+                ..Default::default()
+            },
+            source: "Accessibility".into(),
+            targets: vec![Target {
+                role: "AXTextArea".into(),
+                editable: true,
+                label: "Text field".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        for goal in [
+            "Type it",
+            "Type my password",
+            "Type hello into Terminal",
+            "Type hello then send",
+            "Type hello if blank",
+            "Type hello\nWorld",
+            "Write the words Hello",
+            "Click Text field",
+        ] {
+            assert!(textedit_literal(goal, &frame).is_none(), "{goal}");
+        }
+        let literal = |f: &Frame| textedit_literal("Type Hello World", f);
+        assert_eq!(literal(&frame).unwrap().0, "Hello World");
+        for change in [
+            |f: &mut Frame| f.window.app = "Terminal".into(),
+            |f: &mut Frame| f.source.push_str(" (partial)"),
+            |f: &mut Frame| f.targets.push(f.targets[0].clone()),
+            |f: &mut Frame| f.targets[0].role = "AXSearchField".into(),
+            |f: &mut Frame| f.targets[0].protected = true,
+            |f: &mut Frame| f.field_digest = signature(["existing"]),
+        ] {
+            let mut altered = frame.clone();
+            change(&mut altered);
+            assert!(literal(&altered).is_none());
+        }
     }
 }

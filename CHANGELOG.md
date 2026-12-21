@@ -2,6 +2,12 @@
 
 All notable changes to Hover are documented here.
 
+## [0.8.17] - 2026-12-21
+
+### Typing in TextEdit
+- In Safety mode, a short request like “Type hello from Hover” in an empty TextEdit document can go straight to a typing approval. A separate click to focus the document could stop the run before any text was sent.
+- Hover checks that the requested words appear in two stable readings of the same text area. It never retries an unconfirmed insertion.
+
 ## [0.8.16] - 2026-12-21
 
 ### Desktop control
