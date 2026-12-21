@@ -2,6 +2,29 @@
 
 All notable changes to Hover are documented here.
 
+## [0.9.0] - 2026-12-21
+
+### Voice and setup
+- Check the selected microphone locally for eight seconds before starting a call.
+- Start calls muted and hold the floating bar’s **Hold to talk** button to speak. Release, switch windows or wait 30 seconds to mute again.
+- Keep the default microphone muted when the saved device is missing. Pressing Space to interrupt a reply can no longer unmute a call.
+- Get specific next steps when a covered control, focus change or expired approval stops a request.
+
+### Phone companion preview
+- Pair a browser through a private Tailscale Serve link to request one visible button by name. Each click requires approval on the computer in Safety mode.
+- See request status and stop a pending phone request without stopping other desktop work. End the session from either device. A detected double Escape also revokes pairing.
+- Mobile Chromium and WebKit were checked over loopback with a simulated desktop. Physical phone connectivity remains unverified.
+
+### Desktop safeguards
+- Stop and double Escape cancel requests even while Hover is deciding how to handle them. Common filenames no longer open as web addresses, and sending a shortcut alone never counts as a verified change.
+- Skip navigation links for result batches. Recognize browser Back and Forward and count a submitted typing action only once.
+- Fish Realtime honors pending stop requests even if transcription stalls or another utterance begins. Saved workflow descriptions omit unquoted typing instructions.
+- Stop cancels a pending Fish voice switch. A failed switch cannot restart a stopped call.
+- Mac window controls check the chosen window again before moving or minimizing it. The incognito shield stops when it cannot match or finish checking the browser window.
+- Unreadable settings start Hover in Device only mode. Saving keeps a backup of the original file.
+- Windows launches only recognized apps. It withholds screenshots and OCR when its accessibility scan fails or is incomplete.
+- Browser Guard verifies the pairing code before watching a page, checks open shadow roots and retries failed stop signals.
+
 ## [0.8.17] - 2026-12-21
 
 ### Typing in TextEdit

@@ -32,6 +32,8 @@ Hover finds the button, checks the action and shows you what changed.</p>
 <p align="center">
   <a href="START-HERE.md"><strong>Start here</strong></a> ·
   <a href="#quick-start">Quick start</a> ·
+  <a href="#test-your-mic-and-hold-to-talk">Voice setup</a> ·
+  <a href="#phone-companion-preview">Phone companion</a> ·
   <a href="#google-sign-in">Google sign-in</a> ·
   <a href="#how-a-click-is-decided">How it works</a> ·
   <a href="#safety">Safety</a> ·
@@ -39,6 +41,8 @@ Hover finds the button, checks the action and shows you what changed.</p>
 </p>
 
 Hover is an [open-source](LICENSE) assistant that floats above your apps. Use it to open tabs, click controls, type, research a topic or make an image. You can use an existing subscription, connect an API or run a model on your computer.
+
+**New in [0.9.0](CHANGELOG.md#090---2026-12-21)** · Check your microphone before a call, hold to talk from the floating bar, or pair a phone to request a button click. Each phone request needs approval on your computer.
 
 ## Quick start
 
@@ -153,7 +157,7 @@ With Decision 2 off, your main model handles those checks. Local rules still app
 
 On one Mac, a development test with 40 controls took a median of 144 ms for the five checks and cost $0.00014 per call (`V9`). In a separate development test with five trials per mode, a click on a test window took a median of 0.39 seconds with Decision 2 and 4.7 seconds with the main model choosing the target (`V8`). These timings describe one fixture.
 
-On 60 held-out requests, local rules recognized 26 intents. With Decision 2 enabled, Hover recognized 57 (`V12`). [Read the test conditions and misses](docs/VERIFICATION.md).
+[See the routing tests and their limitations](docs/VERIFICATION.md) (`V12`). Six of the 60 requests repeated wording from earlier tests.
 
 Example receipt after a click (`V11`)
 
@@ -206,9 +210,13 @@ Hover requests capture protection for its own windows by default. Set `HOVER_ALL
 
 ### Test your mic and hold to talk
 
-In **Connections > Voice**, select a microphone and click **Test mic**. The meter checks eight seconds of input locally, before Direct input processing. It makes no recording or provider call.
+In **Connections > Voice**, pick a voice service, choose a microphone and click **Test mic**. Speak for a few seconds and look for **Sound detected**. The test stops after eight seconds. It runs locally before Direct input processing, without recording or calling a provider.
 
-Turn on **Start calls muted** and save. During a call, press and hold the **Hold to talk** button in the floating bar, or focus it and hold Space or Enter. Release to mute. Losing focus or holding for 30 seconds also mutes the mic. Use the microphone button for continuous speech. A muted call stays connected and may still incur charges.
+![Connections showing the selected microphone, live input meter and Start calls muted switch.](docs/img/mic-check.png)
+
+Turn on **Start calls muted** and save. During a call, press and hold the **Hold to talk** button in the floating bar, or focus it and hold Space or Enter. Release to mute. Losing focus or holding for 30 seconds also mutes the mic. Choose **Unmute** for continuous speech. If your saved microphone is missing, Hover starts muted on the default device. Muting keeps the call connected and may still incur charges. Half-duplex Gemini and Fish Realtime calls close after five minutes of inactivity or 30 minutes total.
+
+With **Gemini Live Duplex**, keep holding until the action starts. Duplex blocks new actions once you release. In half-duplex Gemini calls, holding interrupts the current reply so Hover can hear you.
 
 ![Muted Hover bar with Hold to talk](docs/img/hold-to-talk.png)
 
@@ -216,14 +224,20 @@ If a window is covered, focus changes or an approval expires, Hover explains wha
 
 ### Phone companion (preview)
 
-Ask Hover to click one visible button from your phone. Hover matches the button name locally and shows an approval on the computer. The phone receives status only. It cannot see the screen, approve actions, enter text on the computer or stop unrelated tasks.
+Request a click from a phone browser while you’re at your computer. Hover looks for one visible button with the exact name in the active window. You review the target on the computer before it clicks. The phone receives request status only. It cannot view the screen, approve clicks, type on the computer or stop unrelated tasks.
+
+This optional preview uses a private Tailscale connection. The browser flow has been tested over loopback in mobile Chromium and WebKit with a simulated desktop. A physical phone over Tailscale remains unverified. [Test details](docs/VERIFICATION.md#records) `V24`
 
 1. Connect your computer and phone to your private [Tailscale network](https://tailscale.com/docs/features/tailscale-serve). Use a signed-in phone and a computer with the Tailscale CLI. Leave HTTPS port 8743 free for this session.
 2. In Hover, choose **Safety** mode, enable **Read the active window**, and turn off **Device only**. Open **Connections > Integrations > Phone companion > Pair phone**.
-3. Run the displayed Tailscale Serve command in a terminal on the computer. Open the private HTTPS address it prints in your phone browser. Keep the terminal running. Never use Funnel or expose the port publicly.
+3. Run the Tailscale Serve command shown in your own Hover window. The port changes each session. Open the private HTTPS address it prints in your phone browser. Keep the terminal running. Never use Funnel or expose the port publicly.
 4. Choose **Show code** on the computer and enter the code on the phone. It expires after five minutes or five failed attempts. Only one phone can pair.
 5. Bring the target window forward on the computer. Type or dictate a button label on the phone, such as **Refresh**. Choose **Send request**, then review the target on the computer. Ambiguous labels stop the request. **Stop request** cannot undo a click already sent.
 6. Choose **End session** on the computer or **Disconnect** on the phone, then press **Ctrl+C** in the terminal to stop Serve. Always stop Serve, including after a timeout.
+
+![The phone companion panel in Hover with the pairing code hidden and a sample private connection command.](docs/img/phone-setup.png)
+
+On a Mac with Input Monitoring enabled, **double Escape** also revokes the pairing. You still need to stop Serve in the terminal.
 
 The page keeps its token in memory. Reloading requires pairing again. A session lasts up to 30 minutes, with a 60-request limit. Losing contact for 30 seconds ends it. The service binds only to a temporary loopback port. For a local test, open the displayed `http://127.0.0.1:<port>` on the same computer.
 
@@ -284,7 +298,7 @@ How quickly a Fish Live 3 agent lets you interrupt depends on that agent's own s
 
 Connect Claude Code, Codex, VS Code or the Antigravity CLI to Hover’s [local MCP bridge](INTEGRATIONS.md#connect-an-mcp-client). Clients can check status, stop work and request desktop actions. By default, you approve each desktop action. In YOLO mode, you can [allow routine steps for all connected desktop clients](INTEGRATIONS.md#skip-routine-approvals-in-yolo). Web research for clients starts off.
 
-The optional [Browser Guard](browser-guard/) extension checks hidden page text in Chromium for instructions aimed at an assistant. It can tell Hover to stop.
+The optional [Browser Guard](browser-guard/) extension checks hidden page text in Chromium for instructions aimed at an assistant. It verifies its pairing with Hover before watching a page and can tell Hover to stop. The current extension requires Hover 0.9.0 or later.
 
 ## Status at a glance
 
@@ -298,8 +312,10 @@ Hover was built and filmed on a Mac. The [verification log](docs/VERIFICATION.md
 | Read windows, click, type | Yes `V8` `V18` | [Contributor-reported fixture click](https://github.com/promptadvisers/hover/pull/7). Typing unverified | Opt-in Hyprland preview. Contributor fixture `V22` and component check `V23`. Full app unverified |
 | Pause when you move the mouse, stop on double Escape | Yes | Synthetic Escape reported in the fixture. Physical takeover unverified | Contributor reported synthetic input on Hyprland `V22`. Physical takeover unverified |
 | Tab batches, displays, window and system commands | Yes | Not available yet | Not available |
-| Voice | Works on the author's Mac. Not re-verified at a microphone for this release | Not verified | Not verified |
+| Voice | Local mic check and hold to talk tested with simulated input `V25`. A live provider call remains unverified for this release | Not verified | Not verified |
 | Saved keys | Keychain | Credential Manager | Environment or `~/.env` only |
+
+On Windows, Hover can launch only recognized applications. If an app is unavailable, open it yourself before asking Hover to work in it.
 
 If you are on Windows, expect rough edges and please [report what you find](https://github.com/promptadvisers/hover/issues). If you are on Linux, read [docs/LINUX.md](docs/LINUX.md) first.
 

@@ -70,7 +70,7 @@ The phone companion uses the same theme and fonts, with a separate browser bundl
 cargo test --locked --manifest-path src-rust/Cargo.toml --test loop phone::mobile_browsers -- --ignored
 ```
 
-This uses loopback and disposable pairing codes. Physical phone connectivity over Tailscale needs a separate check.
+The macOS CI job also runs this test. It uses loopback and disposable pairing codes, simulates a proxy outage and checks both recovery and session expiry. Physical phone connectivity over Tailscale needs a separate check.
 
 ## 4. macOS Native Objective-C Checks
 
@@ -133,7 +133,7 @@ The Cargo examples in `src-rust/examples/` (`audio_check`, `discovery`, `shop_ch
 | `cargo run --example native_check -- /tmp/hover-fixture` | Real desktop control against a fixture window, with and without Decision 2 (macOS) | macOS permissions, see the file header |
 | `node scripts/check-claims.mjs` | Every evidence mark in the README names a row in `docs/VERIFICATION.md`, and no platform is overclaimed | Nothing |
 
-What each of these has shown so far is recorded in [docs/VERIFICATION.md](docs/VERIFICATION.md). The fixture sets under `src-rust/tests/fixtures` are labeled development or held-out. A held-out set is scored once.
+What each of these has shown so far is recorded in [docs/VERIFICATION.md](docs/VERIFICATION.md). Treat both historical routing sets as regression tests because [some requests overlap](docs/DECISION-2.md#routing-test-overlap). Check new held-out requests for overlap before scoring them once.
 
 ## 7. Offline handoff benchmark
 
