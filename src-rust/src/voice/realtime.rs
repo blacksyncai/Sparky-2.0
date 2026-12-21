@@ -896,10 +896,10 @@ impl Voice {
                         biased;
                         _ = keepalive.tick() => {
                             if started.elapsed() >= VOICE_MAX_DURATION {
-                                bail!("Voice session reached the 30-minute safety limit");
+                                bail!(CALL_LIMIT);
                             }
                             if last_activity.elapsed() >= VOICE_IDLE_TIMEOUT {
-                                bail!("Voice session closed after 5 minutes of inactivity");
+                                bail!(IDLE_LIMIT);
                             }
                             timeout(VOICE_WRITE_TIMEOUT, writer.send(Message::Ping(Vec::new().into())))
                                 .await
@@ -1037,7 +1037,7 @@ impl Voice {
                 rt.event(
                     "voice",
                     json!({"type":"ended","id":session,"error":result.is_err(),
-                    "message":if result.is_err(){"Fish Realtime disconnected"}else{"Call ended"}}),
+                    "message":end_message(&result,"Fish Realtime disconnected")}),
                 );
             }
         });

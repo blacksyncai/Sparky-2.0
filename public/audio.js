@@ -33,7 +33,8 @@ const wait = (ms) => new Promise((resolve) => setTimeout(resolve, Math.max(0, ms
 // between WebKit and Chromium. Map them by error name to something a person
 // can act on, worded so the interface can offer the right settings button.
 export const savedMicMissing = (error) =>
-  ['OverconstrainedError', 'NotFoundError', 'DevicesNotFoundError'].includes(error?.name)
+  ['NotFoundError', 'DevicesNotFoundError'].includes(error?.name) ||
+  (error?.name === 'OverconstrainedError' && error.constraint === 'deviceId')
 export function micError(error) {
   const text =
     {
@@ -62,6 +63,7 @@ export class Conversation {
     this.service = prefs.voice
     this.muted = muted
     const epoch = ++this.epoch
+    let mutedStatus = 'Muted'
     const realtime = prefs.voice === 'fish_realtime'
     this.update('Calibrating microphone')
     try {
@@ -89,13 +91,21 @@ export class Conversation {
           media = await this.capture(constraints(prefs.mic))
         } catch (error) {
           // A saved microphone that is unplugged must not block every call.
+          if (epoch !== this.epoch) return
           if (!prefs.mic || !savedMicMissing(error)) throw micError(error)
           try {
             media = await this.capture(constraints(''))
           } catch (again) {
             throw micError(again)
           }
-          this.update('Saved microphone not found. Using the default one.')
+          if (epoch !== this.epoch) {
+            media.getTracks().forEach((track) => track.stop())
+            return
+          }
+          // A fallback may be a room mic. Never transmit until the user opts in.
+          this.muted = muted = true
+          mutedStatus = 'Muted · default mic'
+          this.update('Saved microphone missing. Default mic muted.')
         }
       }
       if (epoch !== this.epoch) {
@@ -245,7 +255,7 @@ export class Conversation {
           if (muted) {
             clearTimeout(this.setupTimer)
             this.ready = true
-            this.update('Muted')
+            this.update(mutedStatus)
           }
         }
         return
@@ -253,7 +263,7 @@ export class Conversation {
       if (epoch === this.epoch) {
         clearTimeout(this.setupTimer)
         this.ready = true
-        this.update(muted ? 'Muted' : 'Listening')
+        this.update(muted ? mutedStatus : 'Listening')
       }
     } catch (error) {
       if (epoch === this.epoch) {
@@ -409,7 +419,7 @@ export class Conversation {
           )
         break
       case 'audio':
-        if (this.player && !this.workflowReceipt) {
+        if (this.player && !this.workflowReceipt && !this.holdingInput()) {
           this.player.push(e.data)
           if (!this.muted) this.update('Speaking')
         }
@@ -424,7 +434,7 @@ export class Conversation {
         if (!this.muted) this.update('Listening')
         break
       case 'requested_stop':
-        if (!this.interrupt()) this.toggleMute().catch(() => {})
+        this.stopSpeaking()
         break
       case 'turn': {
         if (this.workflowReceipt) break
@@ -457,7 +467,7 @@ export class Conversation {
     }
   }
   playWorkflowReceipt({ data }) {
-    if (this.workflowReceipt) return
+    if (this.workflowReceipt || this.holdingInput()) return
     if (!data || !this.player) {
       if (!this.muted) this.update('Listening')
       return
@@ -488,14 +498,27 @@ export class Conversation {
     if (this.player?.active()) {
       this.player.stop()
       if (!this.muted) this.update('Listening')
-      this.send('voice_input', { id: this.id, kind: 'end', value: '' }).catch(() => {})
+      this.send('voice_input', { id: this.id, kind: 'interrupt', value: '' }).catch(() => {})
       return true
     }
     return false
   }
+  stopSpeaking() {
+    // Space may arrive from the console after the user has already released.
+    // Only an explicit mic gesture may reopen a muted track.
+    if (this.hold) return this.releaseTalk()
+    if (this.interrupt() || this.muted) return
+    this.changeMute(true).catch(() => {})
+  }
+  holdingInput() {
+    return this.hold && (this.service === 'gemini' || this.service === 'gemini4')
+  }
   beginTalk() {
     if (!this.open || !this.ready || !this.muted || this.hold || this.changingMute || this.duplex?.reconnecting) return false
     const hold = (this.hold = {})
+    // Half-duplex playback gates input. Stop it and ignore late chunks
+    // while the user is holding the button, including spoken receipts.
+    if (this.holdingInput()) this.interrupt()
     hold.limit = setTimeout(() => {
       if (this.hold === hold) this.releaseTalk()
     }, 30000)
@@ -532,13 +555,16 @@ export class Conversation {
           this.send('voice_input', { id: this.id, kind: 'audio', value: bytes64(silence) }).catch(() => {})
         }, 20)
       } else {
-        this.send('voice_input', { id: this.id, kind: 'end', value: '' }).catch(() => {})
+        this.send('voice_input', { id: this.id, kind: 'end', value: '' }).catch(() => {
+          if (epoch === this.epoch) this.end('Audio channel closed')
+        })
       }
     }
     this.sentDuringHold = false
   }
   async toggleMute() {
     if (this.hold) return this.releaseTalk()
+    if (this.open && !this.ready) return this.end('Voice setup cancelled')
     return this.changeMute(!this.muted)
   }
   async changeMute(muted) {

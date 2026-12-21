@@ -314,7 +314,7 @@ async function refreshChats() {
   if (version === feedVersion) showChats(index)
 }
 async function changeChat(action, id) {
-  if (action === 'new_chat' && floating && voice.open) await voice.end()
+  if (action === 'new_chat' && floating) await endVoice()
   await send(action, id === undefined ? {} : { id })
 }
 let feedFrame = 0,
@@ -723,6 +723,9 @@ function renderStatus() {
     $('.instrument').classList.toggle('chat-model-visible', !chatModel.hidden)
     $('.instrument').classList.toggle('listening', !!live && !voice?.muted)
     const hold = $('.hold-talk')
+    hold.title = voice?.service === 'duplex'
+      ? 'Hold until the action starts. Duplex blocks new actions on mute. Maximum 30 seconds.'
+      : 'Hold to talk for up to 30 seconds. Release to mute.'
     hold.hidden = !compact || status !== 'idle' || !voice?.ready || !(voice.muted || voice.hold)
     if (hold.hidden || !voice.hold) releaseTalk?.()
     if (compact) fitPill()
@@ -857,18 +860,28 @@ async function save(patch, expected = state.settings_id) {
 function showConsole(tab, panel) {
   return send('show', { surface: 'console', tab, panel })
 }
-let restartingFishVoice = false
+let restartingFishVoice
+function endVoice() {
+  // Stop also owns the gap between the old and replacement Fish calls.
+  restartingFishVoice?.abort()
+  return voice.end()
+}
+function muteVoice() {
+  return restartingFishVoice ? endVoice() : voice.toggleMute()
+}
 async function restartFishVoice(id, next) {
   if (restartingFishVoice) throw Error('A voice change is already in progress.')
   const previous = state.prefs
   if (!voice.open || voice.id !== id || !fishService(previous.voice)) throw Error('The Fish Audio call has ended.')
-  restartingFishVoice = true
+  const { signal } = (restartingFishVoice = new AbortController())
   const muted = !!(voice.muted || voice.hold || voice.changingMute)
   releaseTalk?.()
   const setVoice = (from, to) => send('set_fish_voice', { service: previous.voice, previous: from, voice: to })
   const start = async (prefs) => {
+    signal.throwIfAborted()
     await voice.start(prefs, navigator.platform.includes('Mac'), muted)
     for (let i = 0; i < 30 && voice.open && !voice.ready; i++) await new Promise(resolve => setTimeout(resolve, 100))
+    signal.throwIfAborted()
     if (!voice.ready) throw Error('The Fish Audio call did not reconnect.')
   }
   let stopped = false
@@ -881,6 +894,7 @@ async function restartFishVoice(id, next) {
     voiceText = 'Switching Fish voice'
     renderStatus()
     await voice.end()
+    signal.throwIfAborted()
     stopped = true
     await setVoice(previous.fish_voice, next)
     changed = true
@@ -888,7 +902,7 @@ async function restartFishVoice(id, next) {
     await start(state.prefs)
     notify('Fish Audio reconnected. Voice saved as default.')
   } catch (error) {
-    if (stopped) {
+    if (stopped && !signal.aborted) {
       try {
         if (voice.open) await voice.end()
         if (changed) await setVoice(next, previous.fish_voice)
@@ -900,11 +914,11 @@ async function restartFishVoice(id, next) {
     }
     throw error
   } finally {
-    restartingFishVoice = false
+    restartingFishVoice = null
   }
 }
 async function toggleVoice() {
-  if (floating && restartingFishVoice) throw Error('Wait for Fish Audio to reconnect.')
+  if (floating && restartingFishVoice) return endVoice()
   if (preferenceChange) await preferenceChange
   const p = state.prefs
   if (
@@ -1297,7 +1311,7 @@ function event(kind, payload) {
       ui?.halt()
       ui?.config.stopPreview()
       if (payload.end_voice !== false) {
-        if (voice) voice.end()
+        if (voice) endVoice()
         connected = false
         voiceSession = ''
         voiceText = ''
@@ -1349,7 +1363,7 @@ function event(kind, payload) {
       notify(payload.message, payload.error !== false)
       break
     case 'voice_mute':
-      if (floating) protect(null, () => voice.toggleMute())
+      if (floating) protect(null, muteVoice)
       break
     case 'voice_toggle':
       if (floating) {
@@ -1444,6 +1458,7 @@ function event(kind, payload) {
       if (floating) {
         if (voice.open && (!payload.id || payload.id === voice.id) && !payload.final && !payload.segmentId)
           speechInFeed(payload)
+        if (payload.type === 'ended' && !payload.id) restartingFishVoice?.abort()
         voice.receive(payload)
       } else if (!payload.id || !voiceSession || payload.id === voiceSession) ui.speech(payload)
       break
@@ -1476,7 +1491,7 @@ async function init() {
         state.widget_width = width
       })
     }
-    window.addEventListener('pagehide', () => voice.end())
+    window.addEventListener('pagehide', endVoice)
     // WebKit may lay out the drawer one frame after the native resize.
     new ResizeObserver(scrollToReply).observe($('#widget-feed'))
   }
@@ -1697,12 +1712,12 @@ async function init() {
     if (action === 'widget') protect(null, () => send('show', { surface: 'widget' }))
     if (action === 'hide')
       protect(null, async () => {
-        if (voice?.open) await voice.end()
+        if (voice) await endVoice()
         await send('hide')
       })
     if (action === 'minimize-voice' && main) protect(null, () => send('voice_minimize'))
     if (action === 'mic') protect(null, toggleVoice)
-    if (action === 'mute') protect(null, () => (floating ? voice.toggleMute() : send('voice_mute')))
+    if (action === 'mute') protect(null, () => (floating ? muteVoice() : send('voice_mute')))
     if (action === 'choose-voice')
       protect(null, () => {
         if (main && state.prefs.voice === 'fish_realtime' && $('#session').dataset.view !== 'voice') {
@@ -1759,6 +1774,7 @@ async function init() {
     }
     if (
       e.code === 'Space' &&
+      !e.repeat &&
       !e.isComposing &&
       !e.altKey &&
       !e.ctrlKey &&
@@ -1771,7 +1787,7 @@ async function init() {
       if (state?.prefs.voice === 'text') return
       e.preventDefault()
       if (floating && voice.open) {
-        if (!voice.interrupt()) protect(null, () => voice.toggleMute())
+        voice.stopSpeaking()
       } else if (main && connected) protect(null, () => send('voice_interrupt'))
       else protect(null, toggleVoice)
     }

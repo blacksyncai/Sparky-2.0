@@ -246,7 +246,7 @@ export function connections({ send, save, refresh, current, notify, protect }) {
     $('#gemini-audio').hidden = !googleVoice(voice)
     $('#gemini-mode').textContent =
       voice === 'duplex'
-        ? 'Audio only. Google bills connected time, even on mute. End the call to stop billing.'
+        ? 'For Duplex, hold until the action starts. Muting blocks new actions. Google bills connected time, even on mute.'
         : 'Press Space to interrupt a reply. Your mic pauses during playback to prevent echo.'
     $('#text-hint').hidden = voice !== 'text'
     $('#mic').disabled = voice === 'text'
