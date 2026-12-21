@@ -796,6 +796,8 @@ function ensureWaylandSelects() {
 const focusChoice = (selector) =>
   waylandSelects ? waylandSelects.focus(selector) : $(selector)?.focus({ preventScroll: true })
 function renderSettings(data) {
+  if (main && data.settings_recovery && !state?.settings_recovery)
+    notify('Saved settings could not be read. Device only is on. Review Connections before saving. Hover will back up the original file.', true)
   const waitingForGrant = floating && widgetView === 'setup' && state && !desktopReady()
   if (data.mode && data.mode !== 'dry_run' && pendingPreview) {
     pendingPreview = null

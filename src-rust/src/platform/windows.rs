@@ -245,7 +245,7 @@ unsafe fn scan(win: &WindowInfo) -> Result<Frame> {
             f.restricted = true;
             continue;
         };
-        if !e.CurrentIsPassword().is_ok_and(|b| !b.as_bool()) {
+        if e.CurrentIsPassword().ok().is_none_or(|b| b.as_bool()) {
             f.restricted = true;
             continue;
         }
@@ -639,29 +639,6 @@ fn launch(name: &str, arg: Option<&str>) -> Result<()> {
     );
     Ok(())
 }
-fn executable(app: &str) -> Result<String> {
-    let lower = app.to_ascii_lowercase();
-    Ok(match lower.trim_end_matches(".exe") {
-        "google chrome" | "chrome" => "chrome.exe".into(),
-        "microsoft edge" | "edge" | "msedge" => "msedge.exe".into(),
-        "brave browser" | "brave" => "brave.exe".into(),
-        "calculator" | "calc" => "calc.exe".into(),
-        "file explorer" | "explorer" => "explorer.exe".into(),
-        "safari" => bail!("Safari is unavailable on Windows. Choose an installed browser."),
-        _ => {
-            let stem = app.strip_suffix(".exe").unwrap_or(app);
-            ensure!(
-                !stem.contains('.')
-                    && !stem.is_empty()
-                    && stem
-                        .chars()
-                        .all(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_')),
-                "Choose an installed application by name"
-            );
-            format!("{stem}.exe")
-        }
-    })
-}
 impl DesktopDriver for Native {
     fn permissions(&self) -> Permissions {
         Permissions {
@@ -761,7 +738,7 @@ impl DesktopDriver for Native {
     fn open_url_in(&self, url: &str, browser: Option<&str>) -> Result<()> {
         valid_http_url(url)?;
         if let Some(browser) = browser {
-            launch(&executable(browser)?, Some(url))
+            launch(&windows_executable(browser)?, Some(url))
         } else {
             self.open_url(url)
         }
@@ -805,7 +782,7 @@ impl DesktopDriver for Native {
         })
     }
     fn open_app(&self, app: &str) -> Result<()> {
-        launch(&executable(app)?, None)
+        launch(&windows_executable(app)?, None)
     }
     fn dispatch(&self, w: &WindowInfo, a: &Action, l: &Interlock, t: u64) -> Result<()> {
         match &a.gesture {

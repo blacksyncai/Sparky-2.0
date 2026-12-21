@@ -661,11 +661,59 @@ pub fn grid(f: &mut Frame) {
     f.source.push_str(" + grid");
 }
 
+// Only resolve known app names. Passing arbitrary stems to ShellExecute
+// would also make command-line utilities available as desktop apps.
+#[cfg(any(windows, test))]
+fn windows_executable(app: &str) -> Result<String> {
+    let lower = app.trim().to_ascii_lowercase();
+    let stem = lower.strip_suffix(".exe").unwrap_or(&lower);
+    let name = match stem {
+        "google chrome" | "chrome" => "chrome",
+        "microsoft edge" | "edge" | "msedge" => "msedge",
+        "brave browser" | "brave" => "brave",
+        "mozilla firefox" | "firefox" => "firefox",
+        "calculator" | "calc" => "calc",
+        "file explorer" | "explorer" => "explorer",
+        "vs code" | "visual studio code" | "code" => "code",
+        "word" | "microsoft word" | "winword" => "winword",
+        "microsoft excel" | "excel" => "excel",
+        "microsoft powerpoint" | "powerpoint" | "powerpnt" => "powerpnt",
+        "microsoft outlook" | "outlook" => "outlook",
+        "paint" | "mspaint" => "mspaint",
+        "zoom.us" | "zoom" => "zoom",
+        "safari" => anyhow::bail!("Safari is unavailable on Windows. Choose an installed browser."),
+        "arc" | "chromium" | "opera" | "vivaldi" | "zen" | "notepad" | "spotify" | "slack"
+        | "discord" | "cursor" | "notion" | "obsidian" | "figma" | "linear" | "claude"
+        | "chatgpt" | "whatsapp" | "telegram" | "vlc" | "capcut" | "teams" | "onenote"
+        | "antigravity" => stem,
+        _ => anyhow::bail!(
+            "Open this app manually. Hover only launches recognized Windows applications."
+        ),
+    };
+    Ok(format!("{name}.exe"))
+}
+
 #[cfg(test)]
 mod window_rules {
     use super::*;
     fn r(x: f64, y: f64, w: f64, h: f64) -> Rect {
         Rect { x, y, w, h }
+    }
+    #[test]
+    fn windows_launches_only_recognized_applications() {
+        for blocked in [
+            "logoff",
+            "shutdown.exe",
+            "rundll32",
+            "cmd",
+            "unknown",
+            "calc.exe.exe",
+        ] {
+            assert!(windows_executable(blocked).is_err());
+        }
+        assert_eq!(windows_executable("Google Chrome").unwrap(), "chrome.exe");
+        assert_eq!(windows_executable("Calculator").unwrap(), "calc.exe");
+        assert_eq!(windows_executable("Notepad.EXE").unwrap(), "notepad.exe");
     }
     #[test]
     fn a_maximized_window_with_an_invisible_frame_is_still_captured() {
