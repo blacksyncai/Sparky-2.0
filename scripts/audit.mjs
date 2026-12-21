@@ -96,6 +96,7 @@ const fixtures = (opts = 'light') => {
       gemini_locale: '',
       duplex_voice: 'Fola',
       mic: '',
+      start_muted: false,
       local_url: 'http://127.0.0.1:11434/v1',
       local_model: 'test',
       compatible_url: 'https://example.org/v1',
@@ -895,6 +896,9 @@ const run = async (engine) => {
         assert(await page.isVisible('.telemetry'))
         assert.equal(await page.innerText('#total'), '574')
         await snap('session-inspect')
+        await emit('run_error', { req_id: 'blocked-window', message: 'A different app is covering this control' })
+        assert.match(await page.locator('#answer .stop-help').innerText(), /overlapping panels/)
+        await snap('covered-control-help')
         await action('details-pane')
         await action('replay')
         await action('replay')
@@ -957,6 +961,57 @@ const run = async (engine) => {
         for (const p of ['planner', 'voice', 'permissions', 'keys', 'integrations']) {
           await click('[data-panel="' + p + '"]')
           await snap('connections-' + p)
+          if (p === 'voice') {
+            const opens = (await calls('voice_open')).length
+            await page.evaluate(() => {
+              const original = Object.getOwnPropertyDescriptor(navigator, 'mediaDevices')
+              const Context = window.AudioContext
+              lab.stopCount = 0
+              const track = { addEventListener() {}, stop() { lab.stopCount++ } }
+              Object.defineProperty(navigator, 'mediaDevices', {
+                configurable: true,
+                value: {
+                  enumerateDevices: async () => [],
+                  getUserMedia: async () => {
+                    if (lab.deny) throw new DOMException('Denied', 'NotAllowedError')
+                    return { getTracks: () => [track], getAudioTracks: () => [track] }
+                  },
+                },
+              })
+              window.AudioContext = class {
+                async resume() {}
+                async close() {}
+                sampleRate = 48000
+                createMediaStreamSource() { return { connect() {}, disconnect() {} } }
+                createAnalyser() {
+                  return { frequencyBinCount: 512, disconnect() {}, getFloatTimeDomainData(x) { x.fill(.0625) } }
+                }
+              }
+              lab.restoreMic = () => {
+                window.AudioContext = Context
+                if (original) Object.defineProperty(navigator, 'mediaDevices', original)
+                else delete navigator.mediaDevices
+              }
+              document.querySelector('#check-input').click()
+            })
+            assert.equal(await page.innerText('#check-input'), 'Test mic')
+            await click('#check-input')
+            await page.waitForSelector('.mic-level[aria-valuenow="63"]')
+            await snap('mic-check')
+            await click('#check-input')
+            assert.equal(await page.evaluate(() => lab.stopCount), 1)
+            await page.evaluate(() => { lab.deny = true })
+            await click('#check-input')
+            await page.waitForSelector('#mic-settings')
+            await page.evaluate(() => { lab.deny = false })
+            await click('#check-input')
+            await page.waitForSelector('.mic-level[aria-valuenow="63"]')
+            await click('#choose-permissions')
+            assert.equal(await page.evaluate(() => lab.stopCount), 2)
+            await page.evaluate(() => lab.restoreMic())
+            await click('#choose-voice')
+            assert.equal((await calls('voice_open')).length, opens)
+          }
           if (p === 'permissions') {
             for (const [canReveal, monitor, visible] of [[true, false, true], [false, false, false], [true, true, false]]) {
               await page.evaluate(([canReveal, monitor]) => {
@@ -2150,6 +2205,27 @@ const run = async (engine) => {
         assert.equal(await page.innerText('.status'), 'Listening')
         assert.equal(await page.innerText('.live-service'), 'Gemini Live')
         await snap('widget-compact-voice')
+        await action('mute')
+        await pill()
+        const hold = page.locator('.hold-talk')
+        await hold.waitFor()
+        await snap('widget-hold-to-talk')
+        await hold.hover()
+        await page.mouse.down()
+        assert.equal(await page.innerText('.status'), 'Listening')
+        await page.mouse.move(1, 1)
+        await page.mouse.up()
+        assert.equal(await page.innerText('.status'), 'Muted')
+        await hold.focus()
+        await page.keyboard.down('Space')
+        assert.equal(await page.innerText('.status'), 'Listening')
+        await emit('widget_blur', {})
+        assert.equal(await page.innerText('.status'), 'Muted')
+        await page.keyboard.up('Space')
+        await action('mute')
+        await pill()
+        assert.equal(await page.innerText('.status'), 'Listening')
+        checks.push(name + ' timed local microphone test and hold to talk release on blur')
         await emit('research_start', {req_id:'lookup'})
         await pill()
         assert(await page.isVisible('.live-fire'))

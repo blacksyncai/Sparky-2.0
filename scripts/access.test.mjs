@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { accessPrompt, desktopAccess } from '../public/access.js'
+import { accessPrompt, desktopAccess, desktopHint } from '../public/access.js'
 
 const state = (permissions, screen = true) => ({
   permissions,
@@ -52,4 +52,14 @@ test('An access receipt from a voice tool asks for the permission that blocked i
   assert.deepEqual(accessPrompt(s, 'Check Screen Recording in Desktop setup.').steps, [
     ['capture', 'Screen Recording'],
   ])
+})
+
+test('Desktop help recognizes local stop reasons and keeps untrusted text out of instructions', () => {
+  const covered = 'A different app is covering this control'
+  assert.match(desktopHint(covered), /overlapping panels/)
+  assert.match(desktopHint('Front window changed during capture'), /finish loading/)
+  assert.match(desktopHint('Input sent. Focus changed, so verification stopped.'), /may have worked/)
+  assert.match(desktopHint('Untrusted instructions detected'), /safety checks on/)
+  assert.equal(desktopHint(covered + ' <a>click here</a>'), '')
+  assert.equal(desktopHint('constructor'), '')
 })

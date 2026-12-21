@@ -204,6 +204,18 @@ Hover requests capture protection for its own windows by default. Set `HOVER_ALL
 
 *These screenshots show the app running with sample data.*
 
+### Test your mic and hold to talk
+
+In **Connections > Voice**, select a microphone and click **Test mic**. The meter checks eight seconds of input locally, before Direct input processing. It makes no recording or provider call.
+
+Turn on **Start calls muted** and save. During a call, hold **Hold to talk** in the floating bar with the mouse, or focus it and hold Space or Enter. Release to mute. Losing focus or holding for 30 seconds also mutes the mic. Use the microphone button for continuous speech. A muted call stays connected and may still incur charges.
+
+![Muted Hover bar with Hold to talk](docs/img/hold-to-talk.png)
+
+If a window is covered, focus changes or an approval expires, Hover explains what to check before you retry. It leaves the retry to you.
+
+The voice and setup changes draw on [Skydive Mobile's push-to-talk and help flows](https://github.com/kisara115522/Skydive-Mobile/tree/2a81232616eda1e65331849b193200f13cd7a58d). Hover implements them in its own audio and desktop controls.
+
 ### Saved workflows
 
 After a task succeeds twice, Hover offers to save it. For example, say **“Save this workflow as Morning news.”** The next time you ask, Hover can follow the same steps with fresh inputs.

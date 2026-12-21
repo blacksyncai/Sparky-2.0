@@ -1,3 +1,4 @@
+import { desktopHint } from './access.js'
 import { voiceLine, voiceToolName, reviseSpeech, finishSpeech } from './voice-receipts.js'
 import { tables } from './research.js'
 import {
@@ -191,6 +192,8 @@ export function consoleUI(ctx) {
     const parts = []
     if (extra.via) parts.push(routeNote(extra.via, extra.trace))
     if (text) parts.push(`<div class="answer-copy markdown-message">${renderMarkdown(plain(text))}</div>`)
+    const hint = extra.errorId ? desktopHint(text) : ''
+    if (hint) parts.push(`<div class="stop-help">${safe(hint)}</div>`)
     if (extra.listing)
       parts.push(
         `<button type="button" class="soft" data-action="open-product" data-listing="${safe(extra.listing)}">Open listing</button>`,

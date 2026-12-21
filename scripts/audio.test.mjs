@@ -750,3 +750,87 @@ test('Store refusals end the live lookup before any challenge, polling or page i
   assert.equal(inspect('', '', 'You do not have permission to access this page.').storeDenied, true)
   assert.equal(inspect('Best Buy', 'Loading products'), null)
 })
+
+function mutedSession() {
+  const requests = []
+  const voice = new Conversation(async (op, data) => requests.push({ op, data }), () => {})
+  voice.id = 'call'
+  voice.open = voice.ready = voice.muted = true
+  const media = trackFixture()
+  voice.media = { ...media, getAudioTracks: media.getTracks }
+  media.track.enabled = false
+  return { voice, track: media.track, requests }
+}
+
+test('Start muted silences the device before the provider opens', async () => {
+  const media = trackFixture()
+  media.track.enabled = true
+  media.track.addEventListener = () => {}
+  let began = false
+  const voice = new Conversation(async (op) => {
+    if (op === 'voice_open') {
+      began = media.track.enabled === false
+    }
+    throw Error('Fixture stopped')
+  }, () => {}, async () => ({ ...media, getAudioTracks: media.getTracks }))
+  await assert.rejects(voice.start({ voice: 'gemini', start_muted: true }))
+  assert(began)
+  assert.equal(media.track.stops, 1)
+})
+
+test('Hold is bounded to one muted call and the track is silenced before release returns', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { voice, track } = mutedSession()
+  assert(voice.beginTalk())
+  assert(!voice.beginTalk())
+  assert(track.enabled && !voice.muted)
+  voice.releaseTalk()
+  assert(!track.enabled && voice.muted)
+  voice.releaseTalk()
+  assert(voice.beginTalk())
+  t.mock.timers.tick(30000)
+  assert(!track.enabled && voice.muted)
+  assert(voice.beginTalk())
+  voice.receive({ type: 'mode', mode: 'reconnecting' })
+  assert(!track.enabled && voice.muted)
+  await voice.toggleMute()
+  assert(!voice.beginTalk())
+  assert(track.enabled)
+  await voice.end()
+  assert(!voice.beginTalk())
+})
+
+test('Releasing during a delayed Fish unmute cannot reopen audio', async () => {
+  const { voice, track } = mutedSession()
+  const pending = deferred()
+  voice.fish = { setMicMuted: () => pending.promise, end: async () => {} }
+  assert(voice.beginTalk())
+  voice.releaseTalk()
+  assert.equal(track.stops, 1)
+  pending.resolve()
+  await Promise.resolve()
+  assert(!track.enabled && !voice.open)
+})
+
+test('Hold ends a Gemini turn, but leaves Realtime replies intact and only sends silence', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] })
+  for (const service of ['gemini', 'fish_realtime']) {
+    const { voice, requests } = mutedSession()
+    voice.service = service
+    voice.stream = new LiveInput(() => {})
+    assert(voice.beginTalk())
+    voice.sentDuringHold = true
+    voice.releaseTalk()
+    t.mock.timers.tick(1100)
+    if (service === 'gemini') {
+      assert.deepEqual(requests, [{ op: 'voice_input', data: { id: 'call', kind: 'end', value: '' } }])
+    } else {
+      assert.equal(requests.length, 50)
+      for (const { data } of requests) {
+        assert.equal(data.kind, 'audio')
+        assert.deepEqual(Buffer.from(data.value, 'base64'), Buffer.alloc(640))
+      }
+    }
+    await voice.end()
+  }
+})

@@ -56,9 +56,10 @@ export class Conversation {
     this.epoch = 0
     this.level = 0
   }
-  async start(prefs, nativeMic = false, muted = false) {
+  async start(prefs, nativeMic = false, muted = prefs.start_muted === true) {
     if (this.open || prefs.voice === 'text') return
     this.open = true
+    this.service = prefs.voice
     this.muted = muted
     const epoch = ++this.epoch
     const realtime = prefs.voice === 'fish_realtime'
@@ -219,6 +220,7 @@ export class Conversation {
         this.node = node
         const stream = (this.stream = new LiveInput((data) => {
           if (epoch !== this.epoch || this.muted) return
+          if (this.hold) this.sentDuringHold = true
           this.send('voice_input', { id: this.id, kind: 'audio', value: bytes64(data) }).catch(() => {
             if (epoch === this.epoch) this.end('Audio channel closed')
           })
@@ -399,6 +401,7 @@ export class Conversation {
         this.duplex?.bridge(e.event)
         break
       case 'mode':
+        if (e.mode === 'reconnecting') this.releaseTalk()
         if (this.ready && !this.muted)
           this.update(
             { speaking: 'Speaking', thinking: 'Thinking', reconnecting: 'Reconnecting' }[e.mode] ||
@@ -490,12 +493,60 @@ export class Conversation {
     }
     return false
   }
+  beginTalk() {
+    if (!this.open || !this.ready || !this.muted || this.hold || this.changingMute || this.duplex?.reconnecting) return false
+    const hold = (this.hold = {})
+    hold.limit = setTimeout(() => {
+      if (this.hold === hold) this.releaseTalk()
+    }, 30000)
+    this.changeMute(false).catch(() => {
+      if (this.hold === hold) this.end('Microphone stopped')
+    })
+    return true
+  }
+  releaseTalk() {
+    if (!this.hold) return
+    clearTimeout(this.hold.limit)
+    this.hold = null
+    // Fish Live can still be negotiating publication. Invalidate the
+    // call so a late completion cannot re-enable this or a newer track.
+    if (this.changingMute) {
+      void this.end('Voice stopped while the microphone was connecting')
+      return
+    }
+    const epoch = this.epoch
+    this.changeMute(true).catch(() => {
+      if (epoch === this.epoch) this.end('Microphone stopped')
+    })
+    if (this.open && this.stream && this.sentDuringHold) {
+      // Realtime treats the Gemini end signal as cancel. Give its voice
+      // detector a short, synthetic silence instead of any more mic audio.
+      if (this.service === 'fish_realtime') {
+        const silence = new Int16Array(320)
+        let frames = 50
+        this.tail = setInterval(() => {
+          if (epoch !== this.epoch || !this.muted || !this.open || !frames--) {
+            clearInterval(this.tail)
+            return
+          }
+          this.send('voice_input', { id: this.id, kind: 'audio', value: bytes64(silence) }).catch(() => {})
+        }, 20)
+      } else {
+        this.send('voice_input', { id: this.id, kind: 'end', value: '' }).catch(() => {})
+      }
+    }
+    this.sentDuringHold = false
+  }
   async toggleMute() {
+    if (this.hold) return this.releaseTalk()
+    return this.changeMute(!this.muted)
+  }
+  async changeMute(muted) {
     if (!this.open || !this.ready) return
     if (this.changingMute) return
     const epoch = this.epoch
     this.changingMute = true
-    const muted = !this.muted
+    clearInterval(this.tail)
     const raw = this.direct?.raw?.getAudioTracks()[0]
     try {
       if (raw && muted) raw.enabled = false
@@ -524,6 +575,10 @@ export class Conversation {
   async end(reason = 'Voice off') {
     if (!this.open) return
     this.open = false
+    clearInterval(this.tail)
+    clearTimeout(this.hold?.limit)
+    this.hold = null
+    this.sentDuringHold = false
     this.epoch++
     this.ready = false
     this.muted = false

@@ -5027,3 +5027,44 @@ body.live #session[data-view='voice'] .talk .mic:hover:not(:disabled) {
 .choice-option[aria-selected='true']:hover:not([aria-disabled='true']) {
   background: color-mix(in oklab, var(--theme-accent) 18%, var(--theme-background));
 }
+
+.mic-check { display: grid; gap: 7px; min-width: 0; }
+.mic-check .button-row { flex-wrap: wrap; }
+.mic-check #check-input { min-width: 94px; }
+.mic-check #check-input[aria-pressed='true'] { color: var(--red); }
+.mic-level {
+  flex: 1 1 90px;
+  height: 9px;
+  border-radius: 3px;
+  overflow: hidden;
+  background: color-mix(in oklab, var(--theme-foreground) 12%, var(--theme-background));
+  mask: repeating-linear-gradient(to right, black 0 5px, transparent 5px 8px);
+}
+.mic-level span { display: block; height: 100%; width: 0; background: var(--success); }
+#mic-options { display: grid; gap: 12px; }
+.compact .widget-strip:has(.hold-talk:not([hidden])) .wave { display: none !important; }
+.hold-talk {
+  touch-action: none;
+  user-select: none;
+  flex: none;
+  padding: 0 9px;
+  height: 24px;
+  font-size: 12px;
+  font-weight: 550;
+  border-radius: 14px;
+  background: color-mix(in oklab, var(--theme-accent) 13%, var(--theme-background));
+  color: var(--ink);
+}
+.hold-talk[aria-pressed='true'] {
+  background: var(--ink);
+  color: var(--theme-background);
+}
+
+.stop-help {
+  color: var(--ink);
+  margin-top: 8px;
+  padding-left: 10px;
+  border-left: 2px solid var(--accent);
+  font-size: 13px;
+  line-height: 1.45;
+}

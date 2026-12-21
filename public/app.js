@@ -1,4 +1,5 @@
-import { desktopAccess, accessPrompt } from './access.js'
+import { holdToTalk } from './hold-to-talk.js'
+import { desktopAccess, accessPrompt, desktopHint } from './access.js'
 import { widgetGesture } from './widget.js'
 import { fishService, voiceControls } from './voice-controls.js'
 import { invoke } from '@tauri-apps/api/core'
@@ -49,6 +50,7 @@ let noticeTimer,
   waylandSelects,
   voice,
   voiceUI,
+  releaseTalk,
   muted = false,
   voiceText = '',
   connected = false,
@@ -163,6 +165,7 @@ function setWidgetView(next, native = false) {
     }
     return
   }
+  releaseTalk?.()
   const previous = widgetView
   widgetView = next
   waylandSelects?.close({ restore: false })
@@ -365,6 +368,7 @@ function renderFeed() {
             !media && item.tab
               ? `<div class="feed-actions"><button type="button" class="soft feed-btn" data-open-tab="${safe(item.tab)}">Open ${safe(item.tab)}</button></div>`
               : ''
+          const hint = item.kind === 'error' ? desktopHint(item.text) : ''
           const speaker = item.speech
             ? ` role="group" aria-label="${item.kind === 'user' ? 'Your voice' : 'Hover reply'}"`
             : ''
@@ -379,7 +383,7 @@ function renderFeed() {
           } else {
             text = `<p>${safe(plain(item.text))}</p>`
           }
-          return `<div class="feed-msg ${safe(item.kind)}"${speaker}>${item.via ? routeNote(item.via, item.trace) : ''}${item.interrupted ? '<small>Interrupted</small>' : ''}${text}${media}${driveBtn}${productBtn}${others}${editBtn}${tabBtn}</div>`
+          return `<div class="feed-msg ${safe(item.kind)}"${speaker}>${item.via ? routeNote(item.via, item.trace) : ''}${item.interrupted ? '<small>Interrupted</small>' : ''}${text}${hint ? `<div class="stop-help">${safe(hint)}</div>` : ''}${media}${driveBtn}${productBtn}${others}${editBtn}${tabBtn}</div>`
         })
         .join('')
     : `<div class="feed-empty">Ask a question, speak with the mic, or run any desktop or Studio action.</div>`
@@ -718,6 +722,9 @@ function renderStatus() {
     $('.mini-status').hidden = status === 'idle' && !live && !setupStatus && !compact
     $('.instrument').classList.toggle('chat-model-visible', !chatModel.hidden)
     $('.instrument').classList.toggle('listening', !!live && !voice?.muted)
+    const hold = $('.hold-talk')
+    hold.hidden = !compact || status !== 'idle' || !voice?.ready || !(voice.muted || voice.hold)
+    if (hold.hidden || !voice.hold) releaseTalk?.()
     if (compact) fitPill()
   }
   const mic = $('.mic')
@@ -856,7 +863,8 @@ async function restartFishVoice(id, next) {
   const previous = state.prefs
   if (!voice.open || voice.id !== id || !fishService(previous.voice)) throw Error('The Fish Audio call has ended.')
   restartingFishVoice = true
-  const muted = voice.muted
+  const muted = !!(voice.muted || voice.hold || voice.changingMute)
+  releaseTalk?.()
   const setVoice = (from, to) => send('set_fish_voice', { service: previous.voice, previous: from, voice: to })
   const start = async (prefs) => {
     await voice.start(prefs, navigator.platform.includes('Mac'), muted)
@@ -1301,6 +1309,7 @@ function event(kind, payload) {
       }
       break
     case 'widget_blur':
+      releaseTalk?.()
       leaveBar()
       break
     case 'widget_key':
@@ -1455,6 +1464,7 @@ async function init() {
       }
     })
   if (floating) {
+    releaseTalk = holdToTalk($('.hold-talk'), voice)
     widgetGesture($('.instrument'), send, notify)
     $('#bar-width').oninput = (e) => {
       $('.width-setting output').textContent = e.target.value

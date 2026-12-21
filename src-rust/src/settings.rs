@@ -292,6 +292,7 @@ pub struct Prefs {
     pub duplex_voice: String,
     pub mic: String,
     pub direct_mic: bool,
+    pub start_muted: bool,
     pub onboarded: bool,
     pub control_mode: crate::model::Mode,
     pub workspace: bool,
@@ -336,6 +337,7 @@ impl Default for Prefs {
             duplex_voice: "Fola".into(),
             mic: String::new(),
             direct_mic: false,
+            start_muted: false,
             onboarded: false,
             control_mode: crate::model::Mode::Drive,
             workspace: false,
@@ -1159,6 +1161,7 @@ mod tests {
         assert!(!p.claude_use_token && p.claude_profile.is_empty());
         assert!(p.screen && !p.reflex && p.onboarded);
         assert_eq!(p.voice, Speech::Gemini);
+        assert!(!p.start_muted);
         assert_eq!(p.local_protocol, Protocol::Chat);
     }
     #[test]
