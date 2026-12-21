@@ -128,6 +128,8 @@ Take the inbox above. Hover can read the names of controls in the active window 
 
 Try **Open a new tab** with your browser in front. Hover checks for exactly one new tab in that window and keeps track of the original tabs. If the browser doesn’t expose tab identities, check the tab bar yourself. Hover sends the shortcut once.
 
+On Mac, bring a Chrome window with 2 to 256 tabs to the front. Try **Close the Example Domain tab in Chrome** with a disposable tab. Use its full title. Hover looks for one match with a visible **Close** button, asks for approval in Safety mode, then checks that every other tab is still there. This built-in command currently requires Chrome’s English **Close** label. It stops if two tabs share the title or if it cannot verify the button. Check for an unsaved-changes dialog before trying again.
+
 For a named button, try **Can you select the Refresh button?** To start in another app, name the app first, as in **Switch to Notes then click New Note**. Hover checks the destination before acting. A question such as **How do I create a note?** asks for an explanation.
 
 If two buttons have the same label, include the row in your request. For example, try **Click Open in the Budget row**. If another window takes focus, bring the intended window back to the front before continuing.
@@ -345,6 +347,7 @@ Delete the app, then remove what it stored.
 
 - **"Set up a model" will not go away.** Run `cargo run --manifest-path src-rust/Cargo.toml --bin reflexdesk -- doctor` from the repository root. It lists the tools, keys and local servers Hover can see.
 - **Hover will not click on macOS.** Check [macOS permissions](#3-open-the-command-bar), then Desktop setup. After a rebuild without a stable signature, remove the old entry in System Settings and add the new one.
+- **A control appears covered.** Move floating windows off the control and bring the target window to the front. Hover checks whether the intended window can receive input. If the target changes, wait for it to settle.
 - **The shortcut does nothing.** Another launcher owns it. Set `HOVER_SHORTCUT`, or click the menu bar or tray icon.
 - **A local model fails with a screenshot.** Text-only models reject images. Hover retries without the picture. Turn off screenshot sharing in Connections to skip the retry.
 - **Research says to connect Firecrawl.** Research needs `FIRECRAWL_API_KEY`. Everything else works without it.

@@ -1840,6 +1840,10 @@ static bool pointReaches(int pid, unsigned int window, CGPoint point) {
         dispatch_sync(dispatch_get_main_queue(), check);
     return exact && NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier == pid;
 }
+static bool floatingPanelNeedsProof(int layer, pid_t owner, pid_t target) {
+    return layer == NSFloatingWindowLevel && owner > 0 && owner != getpid() && owner != target;
+}
+
 int rd_hit(int pid, unsigned int wid, double x, double y) {
     @autoreleasepool {
         if (!atomic_load(&listening))
@@ -1854,14 +1858,13 @@ int rd_hit(int pid, unsigned int wid, double x, double y) {
             if ([d[(id)kCGWindowNumber] unsignedIntValue] == wid &&
                 [d[(id)kCGWindowOwnerPID] intValue] == pid)
                 return verifyPoint && !pointReaches(pid, wid, p) ? 7 : 0;
-            // A window above the status layer may be a click-through overlay, such
-            // as a screen recorder's capture frame. Do not refuse on its layer
-            // alone: keep going and let the exact hit test below decide whether
-            // the point really reaches the target. An opaque window still fails
-            // that test. Hover's own windows are handled by the caller.
+            // A separate floating panel can ignore mouse events just like a
+            // recorder above the status bar. Both AX and AppKit must confirm
+            // the recipient. Ordinary windows and same-app panels still block.
+            int layer = [d[(id)kCGWindowLayer] intValue];
+            pid_t owner = [d[(id)kCGWindowOwnerPID] intValue];
             if (systemCursor(d) || systemPlane(d, p) ||
-                ([d[(id)kCGWindowLayer] intValue] >= 25 &&
-                 [d[(id)kCGWindowOwnerPID] intValue] != getpid())) {
+                (owner != getpid() && layer >= 25) || floatingPanelNeedsProof(layer, owner, pid)) {
                 verifyPoint = true;
                 continue;
             }
@@ -2086,6 +2089,61 @@ static NSArray *focusedBrowserTabs(int pid, uint32_t wid, BOOL input) {
         [queue addObjectsFromArray:[children subarrayWithRange:NSMakeRange(0, MIN(room, children.count))]];
     }
     return nil;
+}
+
+// Only inspect Chrome's native tab strip. Page buttons, keyboard focus and
+// tab positions are never used to select a tab for this operation.
+char *rd_chrome_close_target(int pid, uint32_t wid, const char *name, void **button) {
+    @autoreleasepool {
+        NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+        if (![app.bundleIdentifier isEqual:@"com.google.Chrome"] || !name) return NULL;
+        NSString *title = [NSString stringWithUTF8String:name];
+        if (!title.length) return NULL;
+        NSArray *tabs = focusedBrowserTabs(pid, wid, YES);
+        if (tabs.count < 2 || tabs.count > 256) return NULL;
+        NSArray *ids = browserTabIDs(tabs, YES);
+        if (ids.count != tabs.count) return NULL;
+        NSUInteger match = NSNotFound;
+        for (NSUInteger i = 0; i < tabs.count; ++i) {
+            AXUIElementRef tab = (__bridge AXUIElementRef)tabs[i];
+            if (![attribute(tab, @"AXSubrole") isEqual:@"AXTabButton"]) return NULL;
+            id label = attribute(tab, @"AXTitle");
+            if (![label isKindOfClass:NSString.class] || ![label length]) return NULL;
+            if ([title caseInsensitiveCompare:label] == NSOrderedSame) {
+                if (match != NSNotFound) return NULL;
+                match = i;
+            }
+        }
+        if (match == NSNotFound) return NULL;
+        AXUIElementRef tab = (__bridge AXUIElementRef)tabs[match];
+        NSArray *children = attribute(tab, @"AXChildren");
+        if (![children isKindOfClass:NSArray.class]) return NULL;
+        id close = nil;
+        for (id child in children) {
+            if (CFGetTypeID((__bridge CFTypeRef)child) != AXUIElementGetTypeID()) return NULL;
+            AXUIElementRef item = (__bridge AXUIElementRef)child;
+            if (![attribute(item, @"AXRole") isEqual:@"AXButton"] ||
+                ![attribute(item, @"AXTitle") isEqual:@"Close"]) continue;
+            if (close || ![attribute(item, @"AXEnabled") isEqual:@YES]) return NULL;
+            close = child;
+        }
+        if (!close) return NULL;
+        CGRect rect = axBounds((__bridge AXUIElementRef)close);
+        if (CGRectIsEmpty(rect) || !CGRectContainsRect(axBounds(tab), rect)) return NULL;
+        char *data = encoded(@{@"tab":ids[match], @"ids":ids, @"rect":box(rect)});
+        if (data && button) *button = (__bridge_retained void *)close;
+        return data;
+    }
+}
+
+// Consume the retained reference even if the Rust interlock rejected input.
+bool rd_finish_chrome_close(void *button, int pid, bool press) {
+    @autoreleasepool {
+        id item = CFBridgingRelease(button);
+        return press && item && atomic_load(&listening) &&
+               NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier == pid &&
+               AXUIElementPerformAction((__bridge AXUIElementRef)item, kAXPressAction) == kAXErrorSuccess;
+    }
 }
 
 char *rd_browser_tab_strip(int pid, uint32_t wid) {

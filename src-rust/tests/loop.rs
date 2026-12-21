@@ -15,6 +15,7 @@ use tokio::time::{sleep, Duration};
 #[derive(Default)]
 struct TestWindow {
     writes: AtomicUsize,
+    chrome: bool,
     moved: AtomicBool,
     external: bool,
     stale: bool,
@@ -64,7 +65,12 @@ impl DesktopDriver for TestWindow {
             window: WindowInfo {
                 id: 6,
                 pid: 17,
-                app: "Notes".into(),
+                app: if self.chrome {
+                    "Google Chrome"
+                } else {
+                    "Notes"
+                }
+                .into(),
                 title: "Weekly".into(),
                 bounds: Rect {
                     x: 0.,
@@ -171,7 +177,49 @@ impl DesktopDriver for TestWindow {
         }
         Ok(f)
     }
+    fn chrome_close_target(
+        &self,
+        _: &WindowInfo,
+        title: &str,
+    ) -> Result<reflexdesk::platform::ChromeClose> {
+        ensure!(
+            self.chrome && title == "Example Domain" && !self.duplicate,
+            "Missing or duplicate title"
+        );
+        Ok(reflexdesk::platform::ChromeClose {
+            tab: 18,
+            ids: vec![7, 18, 32],
+            rect: Rect {
+                x: 350.,
+                y: 15.,
+                w: 20.,
+                h: 20.,
+            },
+        })
+    }
+    fn press_chrome_close(
+        &self,
+        w: &WindowInfo,
+        title: &str,
+        expected: &reflexdesk::platform::ChromeClose,
+        l: &Interlock,
+        t: u64,
+    ) -> Result<()> {
+        ensure!(
+            l.live(t)
+                && !self.moved.load(SeqCst)
+                && self.chrome_close_target(w, title)? == *expected,
+            "Stale tab"
+        );
+        self.writes.fetch_add(1, SeqCst);
+        Ok(())
+    }
+    fn browser_tab_ids(&self, _: &WindowInfo) -> Result<Vec<u64>> {
+        ensure!(self.chrome, "No tab strip");
+        Ok(if self.stale { vec![7, 18] } else { vec![7, 32] })
+    }
     fn dispatch(&self, _: &WindowInfo, _: &Action, l: &Interlock, t: u64) -> Result<()> {
+        ensure!(!self.chrome, "No generic input for a named tab");
         ensure!(l.live(t), "Stopped");
         self.writes.fetch_add(1, SeqCst);
         Ok(())
@@ -1519,4 +1567,95 @@ async fn connected_clients_cannot_reach_memory_however_the_request_is_capitalize
             "{request}: {error}"
         );
     }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn named_chrome_tab_is_a_literal_desktop_request() {
+    for goal in [
+        "Close the Example Domain tab in Chrome",
+        "Could you close the OpenAI Research and Development tab in Google Chrome?",
+        "In Chrome, close the Example Domain tab.",
+    ] {
+        let p = preview::preview(goal, Default::default());
+        assert_eq!(p.route, "browser.close_named_tab");
+        assert!(p.deterministic && p.reads_screen);
+    }
+    for goal in [
+        "Don't close the Example Domain tab in Chrome",
+        "How do I close the Example Domain tab in Chrome?",
+        "Close the Example Domain tab in Chrome and open Notes",
+        "Close the tabs you just opened",
+        "Close the Example Domain tab in Safari",
+        "Close the current tab in Chrome",
+    ] {
+        assert_ne!(
+            preview::preview(goal, Default::default()).route,
+            "browser.close_named_tab"
+        );
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn named_chrome_tab_verifies_identity_and_never_retries() {
+    let goal = "Close the Example Domain tab in Chrome";
+    for (origin, duplicate, malicious, stale, expected_writes) in [
+        (Origin::Voice, false, false, false, 1),
+        (Origin::Local, false, false, false, 1),
+        (Origin::Local, true, false, false, 0),
+        (Origin::Voice, false, true, false, 0),
+        (Origin::Local, false, false, true, 1),
+        (Origin::Mcp, false, false, false, 0),
+    ] {
+        let lab = Lab::new(
+            TestWindow {
+                chrome: true,
+                duplicate,
+                malicious,
+                stale,
+                ..Default::default()
+            },
+            0,
+            false,
+        );
+        lab.rt.select_mode(Mode::Yolo, false).unwrap();
+        let result = lab.rt.run("close".into(), goal.into(), origin).await;
+        assert_eq!(lab.count(), expected_writes);
+        assert_eq!(lab.b.calls.load(SeqCst), 0);
+        if expected_writes == 1 && !stale {
+            assert_eq!(result.unwrap()["verified"], true);
+        } else {
+            assert!(result.is_err());
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn named_chrome_tab_does_not_inherit_an_approval_after_a_change() {
+    let lab = Lab::new(
+        TestWindow {
+            chrome: true,
+            ..Default::default()
+        },
+        0,
+        false,
+    );
+    let rt = lab.rt.clone();
+    let task = tokio::spawn(async move {
+        rt.run(
+            "req".into(),
+            "Close the Example Domain tab in Chrome".into(),
+            Origin::Local,
+        )
+        .await
+    });
+    let review = lab.pending().await;
+    assert!(review.label.contains("Example Domain"));
+    assert_eq!(lab.count(), 0);
+    lab.d.moved.store(true, SeqCst);
+    lab.rt.respond(&review.nonce, true).unwrap();
+    assert!(task.await.unwrap().is_err());
+    assert_eq!(lab.count(), 0);
 }

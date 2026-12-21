@@ -359,6 +359,14 @@ pub(crate) fn covers(
         && other.y + other.h > target.y
 }
 
+/// Only local tab identities and button geometry leave the native lookup.
+#[derive(Clone, Debug, PartialEq, serde::Deserialize)]
+pub struct ChromeClose {
+    pub tab: u64,
+    pub ids: Vec<u64>,
+    pub rect: Rect,
+}
+
 pub trait DesktopDriver: Send + Sync + 'static {
     /// What this driver can do. Test drivers override it to model another host.
     fn supports(&self) -> Capabilities {
@@ -415,6 +423,19 @@ pub trait DesktopDriver: Send + Sync + 'static {
     }
     fn browser_page_on(&self, _display: u32) -> Result<Option<BrowserPage>> {
         Ok(None)
+    }
+    fn chrome_close_target(&self, _window: &WindowInfo, _title: &str) -> Result<ChromeClose> {
+        anyhow::bail!("Named Chrome tab controls require macOS")
+    }
+    fn press_chrome_close(
+        &self,
+        _window: &WindowInfo,
+        _title: &str,
+        _expected: &ChromeClose,
+        _lock: &Interlock,
+        _ticket: u64,
+    ) -> Result<()> {
+        anyhow::bail!("Named Chrome tab controls require macOS")
     }
     fn browser_tab_ids(&self, window: &WindowInfo) -> Result<Vec<u64>> {
         let page = self

@@ -71,6 +71,43 @@ fn access_error(name: &str, error: &anyhow::Error) -> Option<(&'static str, &'st
     if !matches!(name, "inspect_screen" | "run_desktop_task") {
         return None;
     }
+    if name == "run_desktop_task" {
+        let reason = match message.as_str() {
+            "A different app is covering this control"
+            | "Another window of this app is in front"
+            | "Move the floating controls away from the target"
+            | "Couldn’t verify that the target window would receive input. No input sent." => Some((
+                "desktop_covered",
+                "Hover couldn't verify that the control was clear. Move floating windows away and bring the target to the front.",
+            )),
+            "The target moved or the screen changed. I discarded the action."
+            | "Chrome tabs changed before closing. No input sent."
+            | "Chrome window changed before closing. No input sent." => Some((
+                "desktop_changed",
+                "The target changed before input. Wait for the window to settle.",
+            )),
+            "Untrusted instructions detected"
+            | "I stopped before sharing an untrusted screen or taking another action." => Some((
+                "desktop_untrusted",
+                "Hover stopped because it detected untrusted instructions on screen.",
+            )),
+            "Chrome needs two or more tabs and one exact title with a visible Close button in the front window."
+            | "Bring the Chrome window with the named tab to the front." => Some((
+                "chrome_tab",
+                "Bring Chrome to the front with at least two tabs. Name one exact tab with a visible Close button.",
+            )),
+            "Chrome did not confirm the Close button press. Check the tab strip before retrying."
+            | "Chrome tabs changed unexpectedly. Check the tab strip."
+            | "Chrome did not verify the tab closure. Check for an unsaved-changes dialog." => Some((
+                "chrome_unverified",
+                "Hover could not verify the closure. Check the tabs and any unsaved changes before retrying.",
+            )),
+            _ => None,
+        };
+        if reason.is_some() {
+            return reason;
+        }
+    }
     if message.starts_with("Allow Accessibility for Hover")
         || message.starts_with("Open Desktop setup to allow Accessibility")
     {
@@ -1024,6 +1061,28 @@ mod tests {
             ),
             "browser_source"
         );
+        for (message, expected) in [
+            (
+                "A different app is covering this control",
+                "desktop_covered",
+            ),
+            (
+                "The target moved or the screen changed. I discarded the action.",
+                "desktop_changed",
+            ),
+            ("Untrusted instructions detected", "desktop_untrusted"),
+            (
+                "Bring the Chrome window with the named tab to the front.",
+                "chrome_tab",
+            ),
+        ] {
+            assert_eq!(
+                receipt("run_desktop_task", &Err(anyhow::anyhow!(message))),
+                expected
+            );
+            let unexpected = anyhow::anyhow!("{message} private fixture detail");
+            assert!(access_error("run_desktop_task", &unexpected).is_none());
+        }
         let private = anyhow::anyhow!("A private window blocked the operation");
         assert_eq!(receipt("run_desktop_task", &Err(private)), "stopped");
         let unsupported = anyhow::anyhow!("Screen capture unavailable");

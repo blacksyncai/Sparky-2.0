@@ -24,6 +24,7 @@ use tokio::sync::{oneshot, Notify};
 use uuid::Uuid;
 
 mod agent;
+mod chrome;
 mod codex_thread;
 mod discovery;
 pub(crate) use discovery::deep_research_topic;
@@ -1861,6 +1862,7 @@ impl Runtime {
         );
         // No local rule chose anything at all.
         let unmatched = first_look.route == "lane.model";
+        let chrome_tab = direct.is_none().then(|| chrome::named_tab(said)).flatten();
         // Explicit desktop requests already have a route. A second intent
         // guess can suppress the initial view or rewrite the task.
         let lane_bound =
@@ -1931,6 +1933,7 @@ impl Runtime {
         } else if chat.is_some()
             && direct.is_none()
             && !workflow_control
+            && chrome_tab.is_none()
             && !post_tabs::unresolved_tab_follow_up(goal)
             && post_tabs::close_request(goal).is_none()
         {
@@ -2073,6 +2076,7 @@ impl Runtime {
         if !workflow_control
             && direct.is_none()
             && post_tabs.is_none()
+            && chrome_tab.is_none()
             && close_tabs.is_none()
             && !unresolved_close
             && !x_search
@@ -2118,6 +2122,7 @@ impl Runtime {
             let desktop = x_search
                 || grok_prompt.is_some()
                 || post_tabs.is_some()
+                || chrome_tab.is_some()
                 || close_tabs.is_some()
                 || navigation.is_some()
                 || ordered.is_some()
@@ -2160,7 +2165,9 @@ impl Runtime {
                 if let Some(saved) = &selected_workflow {
                     job.log("workflow", &format!("Using saved workflow: {}", saved.name), "", None, None, None)?;
                 }
-                if let Some(question)=thread_prompt {
+                if let Some(title)=chrome_tab {
+                    job.close_chrome_tab(&ctx,title).await
+                }else if let Some(question)=thread_prompt {
                     tokio::time::timeout(Duration::from_secs(135), job.codex_thread(&ctx,question))
                         .await.context("Codex timed out. Check the thread before retrying.")?
                 }else if let Some(DirectTool::Research{mode})=direct{

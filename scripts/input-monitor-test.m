@@ -65,6 +65,12 @@ static void attachAndLose(bool disable, bool fail) {
 int main(void) {
     @autoreleasepool {
         alarm(8);
+        pid_t target = getpid() + 1, other = getpid() + 2;
+        assert(floatingPanelNeedsProof(NSFloatingWindowLevel, other, target));
+        assert(!floatingPanelNeedsProof(NSNormalWindowLevel, other, target));
+        assert(!floatingPanelNeedsProof(NSFloatingWindowLevel, target, target));
+        assert(!floatingPanelNeedsProof(NSFloatingWindowLevel, getpid(), target));
+        assert(!floatingPanelNeedsProof(NSFloatingWindowLevel, 0, target));
         rd_listen(pauseTask);
         assert(!created && !rd_drive_ready() && !(rd_permissions() & 22));
         inputGranted = failCreate = true;

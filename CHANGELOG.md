@@ -2,6 +2,13 @@
 
 All notable changes to Hover are documented here.
 
+## [0.8.15] - 2026-12-21
+
+### Chrome tabs and desktop control
+- On macOS, “Close the Example Domain tab in Chrome” uses the tab’s own Close button. Hover requires a unique full title and another tab in the window. It checks the remaining tab identities after one press.
+- A floating panel on Mac can let input through. Hover now checks the receiving app and window before acting under that kind of panel.
+- Voice tools can explain covered controls, changed targets and untrusted instructions without sending window titles or raw error details to the voice service.
+
 ## [0.8.14] - 2026-12-20
 
 ### Desktop requests
