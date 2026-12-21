@@ -25,6 +25,14 @@ static CFMachPortRef localPort(CGEventTapLocation location, CGEventTapPlacement 
     return CFMachPortCreate(NULL, unusedMessage, NULL, NULL);
 }
 
+static AXError fixtureAttribute(AXUIElementRef el, CFStringRef key, CFTypeRef *value) {
+    NSDictionary *attrs = (__bridge NSDictionary *)el;
+    id result = attrs[(__bridge NSString *)key];
+    if (!result) return kAXErrorNoValue;
+    *value = CFBridgingRetain(result);
+    return kAXErrorSuccess;
+}
+#define AXUIElementCopyAttributeValue fixtureAttribute
 #define AXIsProcessTrusted() accessibilityGranted
 #define CGPreflightListenEventAccess() inputGranted
 #define CGPreflightScreenCaptureAccess() false
@@ -62,8 +70,40 @@ static void attachAndLose(bool disable, bool fail) {
     assert(pauses == before + 1 + (disable && !fail));
 }
 
+static void checkWindows(void) {
+    assert(rd_window_private(1, 0, 0, 400, 300));
+    assert(browserWindowIsPrivate(NULL));
+    NSMutableArray *controls = [NSMutableArray array];
+    CGPoint pos = CGPointMake(50, 100);
+    CGSize size = CGSizeMake(400, 300);
+    NSDictionary *window = @{
+        @"AXRole": @"AXWindow", @"AXSubrole": @"AXStandardWindow", @"AXChildren": controls,
+        @"AXPosition": CFBridgingRelease(AXValueCreate(kAXValueCGPointType, &pos)),
+        @"AXSize": CFBridgingRelease(AXValueCreate(kAXValueCGSizeType, &size))
+    };
+    AXUIElementRef win = (__bridge AXUIElementRef)window;
+    assert(browserWindowIsPrivate(win));
+    for (int i = 0; i < 150; i++) [controls addObject:@{@"AXRole": @"AXButton"}];
+    assert(!browserWindowIsPrivate(win));
+    [controls addObject:@{@"AXRole": @"AXButton", @"AXDescription": @"Incognito"}];
+    assert(browserWindowIsPrivate(win));
+    [controls removeLastObject];
+    while (controls.count < 512) [controls addObject:@{@"AXRole": @"AXButton"}];
+    assert(browserWindowIsPrivate(win));
+    NSMutableArray *windows = [NSMutableArray arrayWithObject:window];
+    NSDictionary *app = @{@"AXWindows": windows};
+    AXUIElementRef owner = (__bridge AXUIElementRef)app;
+    NSDictionary *front = @{@"bounds": box((CGRect){pos, size})};
+    assert(standardWindowForBounds(owner, front) == window);
+    NSDictionary *other = @{@"bounds": box(CGRectMake(600, 100, 400, 300))};
+    assert(!standardWindowForBounds(owner, other));
+    [windows addObject:window];
+    assert(!standardWindowForBounds(owner, front));
+}
+
 int main(void) {
     @autoreleasepool {
+        checkWindows();
         alarm(8);
         pid_t target = getpid() + 1, other = getpid() + 2;
         assert(floatingPanelNeedsProof(NSFloatingWindowLevel, other, target));

@@ -242,9 +242,10 @@ unsafe fn scan(win: &WindowInfo) -> Result<Frame> {
     let n = elements.Length()?;
     for i in 0..n.min(2000) {
         let Ok(e) = elements.GetElement(i) else {
+            f.restricted = true;
             continue;
         };
-        if e.CurrentIsPassword().is_ok_and(|b| b.as_bool()) {
+        if !e.CurrentIsPassword().is_ok_and(|b| !b.as_bool()) {
             f.restricted = true;
             continue;
         }
@@ -711,14 +712,12 @@ impl DesktopDriver for Native {
             !private_window(&win),
             "Incognito or private window excluded"
         );
-        let mut f = unsafe { scan(&win) }.unwrap_or_else(|_| Frame {
-            window: win.clone(),
-            source: "Screen".into(),
-            ..Default::default()
-        });
+        // Never fall back to pixels when UI Automation could not check
+        // for password fields. Partial trees can still supply known labels.
+        let mut f = unsafe { scan(&win) }.context("Windows could not inspect this window")?;
         ensure!(!private_frame(&f), "Incognito or private window excluded");
         let weak = needs_ocr(&f);
-        if !f.restricted && (pixels || weak) {
+        if !f.restricted && !f.source.contains("(partial)") && (pixels || weak) {
             let start = Instant::now();
             match unsafe { picture(&win) } {
                 Ok((bytes, w, h)) => {
