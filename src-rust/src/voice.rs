@@ -13,14 +13,12 @@ use std::{
     time::Duration,
 };
 use tokio::{sync::mpsc, time::timeout};
-use tokio_tungstenite::{
-    connect_async_with_config,
-    tungstenite::{client::IntoClientRequest, Message},
-};
+use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 pub mod catalog;
+mod dial;
 mod duplex;
 mod realtime;
 
@@ -347,22 +345,15 @@ async fn connect(
     locale: &str,
     which: Speech,
     resume: Option<&str>,
-) -> Result<
-    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
-> {
+) -> Result<dial::Socket> {
     handshake(keys, setup(voice, locale, which, resume)).await
 }
 
-async fn handshake(
-    keys: &Keys,
-    payload: Value,
-) -> Result<
-    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
-> {
+async fn handshake(keys: &Keys, payload: Value) -> Result<dial::Socket> {
     let mut req = LIVE.into_client_request()?;
     req.headers_mut()
         .insert("x-goog-api-key", keys.need("google")?.parse()?);
-    let (mut ws, _) = connect_async_with_config(req, None, true)
+    let (mut ws, _) = dial::open(req)
         .await
         .context("Gemini Live connection failed")?;
     ws.send(Message::Text(payload.to_string().into())).await?;
