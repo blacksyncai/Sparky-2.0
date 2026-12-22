@@ -815,7 +815,7 @@ article {
   padding-top: 12px;
 }
 #model-needed .intro-row { border-top: 0; padding-top: 0; }
-#model-needed:not([hidden]) + #setup .intro-head [data-tab] { display: none; }
+#model-needed:not([hidden]) + #setup .intro-head [data-tab]:not([data-destination]) { display: none; }
 #capture-restart { margin-left: auto; }
 .intro-row > .ico {
   width: 19px;
@@ -5003,3 +5003,43 @@ body.live #session[data-view='voice'] .talk .mic:hover:not(:disabled) {
 .choice-option[aria-selected='true']:hover:not([aria-disabled='true']) {
   background: color-mix(in oklab, var(--theme-accent) 18%, var(--theme-background));
 }
+
+/* Connection checks share the console's theme and never show provider output. */
+#check-hover {
+  width: min(550px, 90vw);
+  max-height: 92vh;
+  padding: 21px 24px;
+}
+#check-hover .hint {
+  margin: 5px 0 12px;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+#check-hover button {
+  font-size: 12px;
+  min-height: 32px;
+}
+.setup-row {
+  display: grid;
+  grid-template-columns: 20px minmax(0,1fr) auto;
+  align-items: center;
+  gap: 12px;
+  border-top: 1px solid var(--line);
+  padding: 11px 0;
+}
+.setup-row .ico { color: var(--accent); width: 18px; height: 18px; }
+.setup-row small { display: block; font-size: 12px; margin-top: 3px; line-height: 1.4; }
+.setup-row strong, .check-provider strong, #practice-card strong { font-size: 13px; font-weight: 560; }
+.setup-row small[data-tone="good"] { color: var(--success); }
+.setup-row small[data-tone="bad"] { color: var(--red); }
+.setup-row button { min-width: 112px; }
+.check-provider, #practice-card, #setup-summary {
+  background: color-mix(in oklab, var(--theme-accent) 6%, var(--theme-background));
+  border-radius: 12px;
+  margin: 6px 0 12px;
+  padding: 12px 14px;
+}
+#check-hover #setup-billing { margin-bottom: 0; }
+.check-actions { border-top: 1px solid var(--line); padding-top: 12px; justify-content: space-between; }
+#practice-result { margin-right: auto; font-size: 13px; }
+#setup-summary pre { font: 12px/1.6 var(--mono); user-select: text; -webkit-user-select: text; white-space: pre-wrap; }

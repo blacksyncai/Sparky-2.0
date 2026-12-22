@@ -1,3 +1,4 @@
+import { setupChecks, setupDialog } from './check-hover.js'
 import { MicCheck } from './mic-check.js'
 import { geminiSettings, catalogDialog, catalog } from './voice-catalog.js'
 import { phoneForm, phonePanel } from './phone-panel.js'
@@ -47,7 +48,7 @@ ${Object.entries(permissionNames)
   .join('')}
 </div>`
 function form() {
-  return `${header('Connections', 'Choose what runs tasks, answers questions and searches the web.', `<button data-action="refresh" class="soft">${icon('arrow-clockwise')} Refresh</button>`)}
+  return `${header('Connections', 'Choose what runs tasks, answers questions and searches the web.', `<div class="button-row"><button type="button" data-action="check-hover" class="soft">${icon('pulse')} Check Hover</button><button data-action="refresh" class="soft">${icon('arrow-clockwise')} Refresh</button></div>`)}
     <div class="config-tabs" aria-label="Connection settings" role="tablist">${Object.entries(sections)
       .map(
         ([name, label]) =>
@@ -116,7 +117,7 @@ function form() {
 }
 export function connections({ send, save, refresh, current, notify, protect }) {
   const root = $('#connections')
-  root.innerHTML = form() + catalogDialog()
+  root.innerHTML = form() + catalogDialog() + setupDialog()
   const library = catalog({ current, changed, send })
   const micReady = !!navigator.mediaDevices?.getUserMedia
   const checkButton = $('#check-input')
@@ -218,6 +219,7 @@ export function connections({ send, save, refresh, current, notify, protect }) {
     if (focus) target.focus({ preventScroll: true })
     $('#scroll').scrollTop = 0
   }
+  const diagnostics = setupChecks({ current, send, panel, refresh, notify })
   panel('planner', false)
   $('.config-tabs').onkeydown = (e) => {
     if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return
@@ -283,6 +285,7 @@ export function connections({ send, save, refresh, current, notify, protect }) {
   }
   const render = (s = current(), force = false) => {
     if (!s?.prefs) return
+    diagnostics.paint()
     const source = {
       vault: 'System credential store',
       home: 'Home configuration',
@@ -545,6 +548,10 @@ export function connections({ send, save, refresh, current, notify, protect }) {
     if (check.test) check.stop()
     const { panel: name, login, key, permission, action } = el.dataset
     if (name) return panel(name)
+    if (action === 'check-hover' && e.isTrusted) {
+      library.stop()
+      return protect(el, diagnostics.open)
+    }
     if (action === 'licenses')
       return protect(el, async () => {
         const { files } = await import('ui:licenses')
@@ -610,5 +617,5 @@ export function connections({ send, save, refresh, current, notify, protect }) {
       if (action === 'quit') await send('quit')
     })
   }
-  return { render, probe, panel, stopPreview: () => { check.stop(); library.stop(); phone.conceal() }, dirty: () => dirty }
+  return { render, probe, panel, checkHover: diagnostics.open, stopPreview: () => { diagnostics.stop(); check.stop(); library.stop(); phone.conceal() }, dirty: () => dirty }
 }

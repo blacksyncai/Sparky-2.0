@@ -1065,6 +1065,7 @@ impl Desktop {
                     let _ = rt.device.monitor(rt.lock.clone());
                 }
                 let mut v = rt.snapshot();
+                v["app_version"] = json!(env!("CARGO_PKG_VERSION"));
                 v["shortcut"] = json!(*self.shortcut.lock().unwrap());
                 v["widget_width"] = json!(place(app).width.unwrap_or(BAR.0 as u64).clamp(316, 640));
                 v["native_glass"] = json!(cfg!(target_os = "macos"));
@@ -1528,9 +1529,8 @@ impl Desktop {
             "history" => return Ok(json!(rt.store.history()?)),
             "clear" => rt.store.clear_journal()?,
             "prefs" | "key" | "local_key" | "reload_keys" | "auth_status" | "login"
-            | "login_state" | "login_control" | "setup_guide" | "list_models" | "test_provider" => {
-                return self.connections.handle(rt, op, data).await
-            }
+            | "login_state" | "login_control" | "setup_guide" | "list_models" | "test_provider"
+            | "check_hover" => return self.connections.handle(rt, op, data).await,
             "list_voices" => return self.voice.voices(rt).await,
             "list_fish_voices" => {
                 let _session = rt.session()?;
@@ -1788,6 +1788,7 @@ async fn control(
             | "studio"
             | "propose_code"
             | "test_provider"
+            | "check_hover"
             | "memory"
             | "list_models"
             | "list_voices"

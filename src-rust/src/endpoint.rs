@@ -228,6 +228,16 @@ impl<'a> Target<'a> {
         );
         Ok(names.into_iter().collect())
     }
+    // Check the configured wire format once. A text fallback would defeat a vision test.
+    pub(crate) async fn sample_image(
+        &self,
+        http: &Client,
+        prompt: &str,
+        jpeg: &str,
+    ) -> Result<String> {
+        let (path, body) = self.encode(prompt, Some(jpeg), false);
+        self.post(http, path, body).await
+    }
     pub async fn generate(
         &self,
         http: &Client,

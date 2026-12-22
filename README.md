@@ -80,6 +80,21 @@ For Hover’s own model, open **Console > Connections > Execution**. Hover looks
 
 Use **Device only** to keep Hover’s model requests local. Check that your local server also runs offline. The [CLI proxy preset](INTEGRATIONS.md#connect-a-model-server) uses port 8317 and the proxy may forward requests off the device. If it requires a key, [test the saved loopback address](INTEGRATIONS.md#connect-a-model-server) in Connections each session. For hosted models, your provider’s rates and terms apply. [See the settings and supported providers](INTEGRATIONS.md#pick-a-configuration).
 
+#### Check Hover
+
+Open **Console > Connections > Check Hover** or use the shortcut in **Quick setup**. Some desktop errors and failed voice tools also link here after a call ends. Each test runs only when you choose it. The example below shows why a text reply alone cannot confirm that a model accepts images.
+
+<p align="center">
+  <img src="docs/img/check-hover.png" width="550" alt="Example check with input access granted but the listener offline, local capture working, text passing and an image request rejected.">
+</p>
+
+- **Desktop control** checks access and whether the input listener is running. If access is granted but the listener is offline, quit Hover completely and reopen it.
+- **Test capture** appears on macOS when screen sharing, window images and Screen Recording are enabled. It checks a temporary blue Hover window locally. Other platforms show the sharing state only.
+- **Test mic** listens locally for up to eight seconds. **Practice approval** lets you cancel or approve a change to a sample note inside the dialog.
+- **Test text** and **Test image** use the saved execution model. The image test asks it to identify four generated color tiles. Provider charges may apply. Neither test sends your screen. A pass does not guarantee access to a specific app or a working live voice call.
+
+For help, choose **Preview summary** and review it before copying. It includes the version, platform, provider type, mode, permissions and check results. It excludes keys, server addresses, screenshots, prompts and logs. [Test details](docs/VERIFICATION.md#records) `V28` `V29`
+
 #### Google sign-in
 
 **Google account → Antigravity CLI (`agy`) → Hover tools**

@@ -159,7 +159,8 @@ export function consoleUI(ctx) {
       showSpeech()
     } else if (name === 'session' && log === 'speech') showSpeech()
     if (name === 'connections') {
-      config.panel(panel || undefined)
+      config.panel(panel === 'check' ? 'permissions' : panel || undefined)
+      if (panel === 'check') config.checkHover().catch((e) => notify(e, true))
       config.probe().catch((e) => notify(e, true))
     }
     if (name === 'code' && proposal) handoff.received(goal, proposal)
@@ -177,6 +178,7 @@ export function consoleUI(ctx) {
       protect(null, find)
     }
   }
+  const checkButton = '<button type="button" class="soft" data-tab="connections" data-destination="check">Check Hover</button>'
   let visibleError = ''
   function answer(text, extra = {}) {
     const box = $('#answer')
@@ -194,7 +196,8 @@ export function consoleUI(ctx) {
     if (text) parts.push(`<div class="answer-copy markdown-message">${renderMarkdown(plain(text))}</div>`)
     const hint = extra.errorId ? desktopHint(text) : ''
     if (hint) parts.push(`<div class="stop-help">${safe(hint)}</div>`)
-    if (extra.fixes) parts.push(`<div class="button-row">${extra.fixes}</div>`)
+    const check = extra.errorId && /\b(?:accessibility|input monitor(?:ing)?|screen (?:access|recording|capture)|connections|execution model|model timed out)\b/i.test(text)
+    if (extra.fixes || check) parts.push(`<div class="button-row">${extra.fixes || ''}${check ? checkButton : ''}</div>`)
     if (extra.listing)
       parts.push(
         `<button type="button" class="soft" data-action="open-product" data-listing="${safe(extra.listing)}">Open listing</button>`,
@@ -333,7 +336,7 @@ export function consoleUI(ctx) {
     count.hidden = !rows.length
     count.textContent = rows.length
     $('#voice-tool-list').innerHTML = rows.length
-      ? rows.map(({ name, title, status, detail, tone, panel }) => {
+      ? rows.map(({ name, title, status, detail, tone, panel, check }) => {
           const symbol = name === 'research_with_firecrawl' ? fireIcon : icon(toolIcons.get(name) || 'wrench')
           return `<article class="voice-tool" data-tone="${tone}">
             <span class="tool-symbol">${symbol}</span>
@@ -341,6 +344,7 @@ export function consoleUI(ctx) {
               <div><b>${safe(title)}</b><span>${safe(status)}</span></div>
               ${detail ? `<p>${safe(detail)}</p>` : ''}
               ${panel ? `<button type="button" data-tab="${panel}">Open ${panel === 'research' ? 'Research' : 'Studio'}${icon('arrow-right')}</button>` : ''}
+              ${check && !inCall ? checkButton : ''}
             </div>
           </article>`
         }).join('')
@@ -363,7 +367,10 @@ export function consoleUI(ctx) {
     const panel = event.ok === true
       ? { research: 'research', studio: 'studio' }[event.receipt]
       : undefined
-    voiceTools.set(key, { name: event.name, title, status, detail: line?.text, tone: line?.tone || 'working', panel })
+    const check = status === 'Stopped' && ['inspect_screen', 'run_desktop_task'].includes(event.name) &&
+      ['accessibility', 'monitor_offline', 'input_monitoring', 'screen_context', 'screen_recording',
+        'screen_capture_failed', 'screen_model_image', 'screen_model_no_image', 'screen_model_text', 'model_timeout'].includes(event.receipt)
+    voiceTools.set(key, { name: event.name, title, status, check, detail: line?.text, tone: line?.tone || 'working', panel })
     if (voiceTools.size > 30) voiceTools.delete(voiceTools.keys().next().value)
     showVoiceTools()
   }

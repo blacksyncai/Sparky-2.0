@@ -272,6 +272,10 @@ const fixtures = (opts = 'light') => {
         return new Promise((resolve, reject) => { lab.voiceAnswer = { resolve, reject } })
       if (op === 'key' && lab.keyFailure) throw Error(lab.keyFailure)
       if (op === 'list_models') return { models: ['local/first', 'local/second'] }
+      if (op === 'check_hover') {
+        if (data.expected !== state.settings_id || Object.keys(data).length !== 2) throw Error('Wrong revision')
+        return { status: data.test === 'vision' ? 'image_rejected' : 'passed' }
+      }
       if (op === 'test_provider') {
         if (data.draft.vessel === 'anthropic') throw Error('Messages API returned 401 Unauthorized')
         if (data.draft.local_model === 'pause-test')
@@ -757,7 +761,10 @@ const run = async (engine) => {
             await action('minimize-voice')
             assert.equal((await calls('voice_minimize')).length, 1)
             assert(await page.isVisible('#session[data-view="voice"]'))
+            await emit('voice', { ...tool, callId: 'read-test', name: 'inspect_screen', type: 'tool', ok: false, receipt: 'screen_model_image' })
+            assert(await page.isHidden('#voice-tool-list [data-destination=check]'))
             await emit('voice_state', { active: false, id: 'voice-workspace' })
+            await page.waitForSelector('#voice-tool-list [data-destination=check]')
             assert.equal(await page.locator('#screen-call-hint').evaluate(el => el.hidden), true)
             await emit('chat_changed', { active: 1, chats: [] })
             await page.keyboard.press('Escape')
@@ -978,6 +985,10 @@ const run = async (engine) => {
         await emit('request', { req_id: 'redacted', goal: 'Email [address]' })
         await emit('run_error', { req_id: 'redacted', message: 'The model timed out' })
         assert.equal(await page.locator('#answer [data-action=edit-request]').count(), 0)
+        await click('#answer [data-destination=check]')
+        await page.waitForSelector('#check-hover[open]')
+        await click('[data-check=close]')
+        await tab('session')
         await page.evaluate(() => {
           lab.previousVoice = lab.state.prefs.voice
           lab.state.prefs.voice = 'gemini'
@@ -1005,6 +1016,50 @@ const run = async (engine) => {
         await emit('voice', { type: 'ended', id: 'dropped', error: true, message: 'Gemini disconnected' })
         assert.equal(await page.innerText('#notice'), 'Gemini disconnected')
         await tab('connections')
+        // The diagnostic dialog tests only saved settings, with explicit clicks.
+        await page.evaluate(() => {
+          lab.beforeChecks = structuredClone(lab.state)
+          lab.state.supports = { platform: 'macos', desktop_control: true }
+          lab.state.app_version = '0.9.7'
+          lab.state.prefs.screen = true
+          lab.state.prefs.pixels = true
+          lab.state.permissions.monitor_allowed = true
+          lab.state.permissions.monitor = false
+          lab.fire('settings', lab.state)
+        })
+        await action('check-hover')
+        await page.waitForSelector('#check-hover[open]')
+        assert.match(await page.innerText('#result-access'), /offline/)
+        await page.evaluate(() => document.querySelector('[data-check=vision]').click())
+        assert.equal((await calls('check_hover')).length, 0)
+        await click('[data-check=text]')
+        await click('[data-check=vision]')
+        assert.match(await page.innerText('#result-vision'), /rejected/)
+        assert.equal(await page.innerText('#result-text'), 'Passed')
+        await click('[data-check=capture]')
+        assert.match(await page.innerText('#result-capture'), /Text and images · Sample captured locally/)
+        await page.locator('#check-hover').screenshot({ path: join(out, name + '-check-hover.png'), animations: 'disabled' })
+        await click('[data-check=practice]')
+        await click('[data-check=deny]')
+        assert.match(await page.innerText('#practice-result'), /No change/)
+        await click('[data-check=practice]')
+        await click('[data-check=allow]')
+        assert(await page.isDisabled('[data-check=allow]'))
+        assert.match(await page.innerText('#practice-result'), /added once/)
+        await click('[data-check=summary]')
+        assert.match(await page.innerText('#setup-summary pre'), /vision test · image_rejected/)
+        assert.deepEqual((await calls('check_hover')).map(x=>x.data.test), ['text','vision','capture'])
+        await page.evaluate(() => {
+          lab.state.settings_id = 'another-model'
+          lab.fire('settings', lab.state)
+        })
+        await page.waitForSelector('#check-hover', { state:'hidden' })
+        await page.evaluate(() => {
+          delete lab.state.supports
+          Object.assign(lab.state,lab.beforeChecks)
+          lab.fire('settings',lab.state)
+        })
+        checks.push(name + ' check Hover distinguishes text, images and input status, practice and stale settings')
         const spaceCalls = (await calls('voice_toggle')).length
         await page.evaluate(() => document.activeElement?.blur())
         await page.keyboard.press('Space')
@@ -1135,6 +1190,13 @@ const run = async (engine) => {
             await page.waitForSelector('.mic-level[aria-valuenow="63"]')
             await click('#choose-permissions')
             assert.equal(await page.evaluate(() => lab.stopCount), 2)
+            await action('check-hover')
+            await page.waitForSelector('#check-hover[open]')
+            assert(await page.isHidden('[data-check=capture]'))
+            await click('[data-check=mic]')
+            await page.waitForFunction(() => document.querySelector('#result-mic').textContent === 'Sound detected')
+            await click('[data-check=close]')
+            await page.waitForFunction(() => lab.stopCount === 3)
             await page.evaluate(() => lab.restoreMic())
             await click('#choose-voice')
             assert.equal((await calls('voice_open')).length, opens)

@@ -718,6 +718,45 @@ async fn generate_with(
     );
     Ok(k.redactor.clean(answer))
 }
+/// Fixed prompt and locally generated color tiles only. No caller-supplied image,
+/// window observation, tools or text-only retry, even when screen sharing is off.
+pub(crate) async fn check_vision(http: &Client, k: &Keys, p: &Prefs) -> Result<bool> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let palette = [
+        ("red", [232u8, 24, 24]),
+        ("blue", [24, 55, 232]),
+        ("green", [22, 170, 45]),
+        ("yellow", [250, 230, 17]),
+    ];
+    let random = uuid::Uuid::new_v4();
+    let mut card = image::RgbImage::new(480, 144);
+    let mut expected = Vec::new();
+    for (i, byte) in random.as_bytes()[..4].iter().enumerate() {
+        let (name, rgb) = palette[(byte % 4) as usize];
+        expected.push(name);
+        for y in 8..136 {
+            for x in 8..112 {
+                card.put_pixel(i as u32 * 120 + x, y, image::Rgb(rgb));
+            }
+        }
+    }
+    let mut bytes = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new(&mut bytes).encode_image(&card)?;
+    let jpeg = STANDARD.encode(bytes);
+    let prompt = "Name the four tile colors from left to right. Colors can repeat. Use only red, green, yellow or blue. Reply with four space-separated color words, without punctuation. No tools.";
+    let answer = match p.vessel {
+        Vessel::Local | Vessel::Compatible | Vessel::Openai | Vessel::Anthropic => {
+            crate::endpoint::Target::new(p, k)?
+                .sample_image(http, prompt, &jpeg)
+                .await?
+        }
+        Vessel::Gemini | Vessel::Carbon | Vessel::Claude | Vessel::Codex => {
+            executor_reply(http, k, p, prompt, Some(&jpeg), false, None).await?
+        }
+    };
+    Ok(answer.to_ascii_lowercase().split_whitespace().eq(expected))
+}
+
 async fn executor_reply(
     http: &Client,
     k: &Keys,

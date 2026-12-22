@@ -402,6 +402,66 @@ static NSPanel *pickerPanel(NSRect rect, BOOL interactive) {
     return panel;
 }
 
+// This diagnostic can read only its own disposable panel. Never loosen the
+// self-window exclusion in findWindow, or use a desktop or app-wide filter.
+bool rd_check_sample(void) {
+    @autoreleasepool {
+        if (NSThread.isMainThread || !CGPreflightScreenCaptureAccess()) return false;
+        __block NSPanel *panel;
+        __block CGWindowID target = 0;
+        onMain(^{
+            NSRect bounds = NSScreen.mainScreen.visibleFrame;
+            if (NSIsEmptyRect(bounds)) return;
+            panel = pickerPanel(NSMakeRect(NSMidX(bounds)-70, NSMidY(bounds)-45, 140, 90), NO);
+            panel.releasedWhenClosed = NO;
+            panel.opaque = YES;
+            panel.backgroundColor = [NSColor colorWithSRGBRed:0.08 green:0.32 blue:0.94 alpha:1];
+            [panel orderFrontRegardless];
+            [panel display];
+            target = (CGWindowID)panel.windowNumber;
+        });
+        if (!panel) return false;
+        __block SCWindow *sample = nil;
+        dispatch_semaphore_t listed = dispatch_semaphore_create(0);
+        [SCShareableContent getShareableContentExcludingDesktopWindows:YES onScreenWindowsOnly:YES
+            completionHandler:^(SCShareableContent *content, NSError *err) {
+                (void)err;
+                for (SCWindow *win in content.windows) {
+                    if (target && win.windowID == target && win.owningApplication.processID == getpid()) {
+                        sample = win;
+                        break;
+                    }
+                }
+                dispatch_semaphore_signal(listed);
+            }];
+        BOOL ok = NO;
+        if (!dispatch_semaphore_wait(listed, dispatch_time(DISPATCH_TIME_NOW, 2*NSEC_PER_SEC)) && sample) {
+            SCContentFilter *filter = [[SCContentFilter alloc] initWithDesktopIndependentWindow:sample];
+            SCStreamConfiguration *config = [[SCStreamConfiguration alloc] init];
+            config.width = 140;
+            config.height = 90;
+            config.showsCursor = NO;
+            config.ignoreShadowsSingleWindow = YES;
+            dispatch_semaphore_t ready = dispatch_semaphore_create(0);
+            __block BOOL blue = NO;
+            [SCScreenshotManager captureImageWithFilter:filter configuration:config
+                completionHandler:^(CGImageRef image, NSError *err) {
+                    (void)err;
+                    if (image) {
+                        NSBitmapImageRep *bitmap = [[NSBitmapImageRep alloc] initWithCGImage:image];
+                        NSColor *color = [[bitmap colorAtX:bitmap.pixelsWide/2 y:bitmap.pixelsHigh/2]
+                            colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+                        blue = color.blueComponent > 0.7 && color.redComponent < 0.35 && color.greenComponent < 0.6;
+                    }
+                    dispatch_semaphore_signal(ready);
+                }];
+            ok = !dispatch_semaphore_wait(ready, dispatch_time(DISPATCH_TIME_NOW, 2*NSEC_PER_SEC)) && blue;
+        }
+        onMain(^{ [panel close]; panel = nil; });
+        return ok;
+    }
+}
+
 void rd_source_display_picker(const char *nonce, uint32_t reference, RDDisplayPickerCallback callback) {
     NSString *token = nonce ? [NSString stringWithUTF8String:nonce] : nil;
     onMain(^{

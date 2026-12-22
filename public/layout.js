@@ -204,7 +204,7 @@ const modelNeeded = `<section class="intro" id="model-needed" aria-label="Model 
     <div class="intro-row">${icon('brain')}<div><strong>Set up a model</strong><p id="model-hint"></p></div><button class="primary" data-tab="connections" data-destination="planner">Choose a model</button></div>
 </section>`
 const setup = `<section class="intro" id="setup" hidden>
-    <div class="intro-head"><h2>Quick setup</h2><button class="quiet" data-tab="connections">Choose a model ${icon('arrow-right')}</button><button data-action="skip" class="quiet">Skip for now</button></div>
+    <div class="intro-head"><h2>Quick setup</h2><button class="quiet" data-tab="connections" data-destination="check">Check Hover</button><button class="quiet" data-tab="connections">Choose a model ${icon('arrow-right')}</button><button data-action="skip" class="quiet">Skip for now</button></div>
     <div class="intro-row">${icon('monitor')}<div><strong>Control this computer</strong><p id="access-hint"></p></div><div class="button-row" id="access-steps"></div></div>
     <div class="intro-row">${icon('lightning')}<div><strong>Run without asking</strong><p>Run typed and voice actions without asking, including purchases. Share active window labels with your model.</p></div><button class="primary" data-action="start-yolo">Use YOLO</button></div>
 </section>`

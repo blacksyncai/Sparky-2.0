@@ -2,6 +2,13 @@
 
 All notable changes to Hover are documented here.
 
+## [0.9.7] - 2026-12-22
+
+### Check Hover
+- Open Check Hover from Quick setup or Connections to check desktop permissions, the input listener and microphone. On macOS, test local capture with a temporary Hover window.
+- Test the saved model with text and a generated color image separately. Neither test shares your screen.
+- Practice approving or cancelling a sample action and preview a short diagnostic summary before copying it.
+
 ## [0.9.6] - 2026-12-22
 
 ### Desktop troubleshooting

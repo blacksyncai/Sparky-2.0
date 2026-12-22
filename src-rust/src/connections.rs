@@ -400,6 +400,69 @@ impl Connections {
                 }
             }
             "setup_guide" => accounts::setup_guide(arg("name")?)?,
+            "check_hover" => {
+                // Serialize checks with work and edits. A stale dialog cannot choose
+                // an endpoint, supply input or grant itself screen access.
+                let _guard = rt.edit()?;
+                let p = self.revision(rt, &data)?;
+                p.validate()?;
+                ensure!(data.get("draft").is_none(), "Use the saved model");
+                let test = arg("test")?;
+                if test == "capture" {
+                    ensure!(
+                        p.screen && p.pixels && rt.device.permissions().capture,
+                        "Window images are off or unavailable"
+                    );
+                    #[cfg(all(target_os = "macos", feature = "desktop"))]
+                    {
+                        let passed = tokio::task::spawn_blocking(|| {
+                            extern "C" {
+                                fn rd_check_sample() -> bool;
+                            }
+                            unsafe { rd_check_sample() }
+                        })
+                        .await?;
+                        return Ok(json!({"status":if passed {"passed"} else {"capture_failed"}}));
+                    }
+                    #[cfg(not(all(target_os = "macos", feature = "desktop")))]
+                    bail!("This platform has no isolated capture test");
+                }
+                if p.vessel != Vessel::Local {
+                    p.require_network()?;
+                }
+                let k = self.keys(rt, &p)?;
+                let required = match p.vessel {
+                    Vessel::Openai => Some("openai"),
+                    Vessel::Anthropic => Some("anthropic"),
+                    Vessel::Gemini | Vessel::Carbon => Some("google"),
+                    _ => None,
+                };
+                if required.is_some_and(|key| k.need(key).is_err()) {
+                    return Ok(json!({"status":"auth"}));
+                }
+                let result = match test {
+                    "text" => {
+                        let prompt = "A connection test. Reply with only the single word READY in upper case. No tools.";
+                        providers::generate(&rt.http, &k, &p, prompt, None, false)
+                            .await
+                            .map(|s| ready(&s))
+                    }
+                    "vision" => providers::check_vision(&rt.http, &k, &p).await,
+                    _ => bail!("Unknown setup check"),
+                };
+                // Only fixed status codes can reach the report or webview.
+                let status = match result {
+                    Ok(true) => "passed",
+                    Ok(false) => "unexpected",
+                    Err(e) => match settings::failed_status(&e) {
+                        Some(401 | 403) => "auth",
+                        Some(429) => "limited",
+                        Some(400 | 404 | 415 | 422) if test == "vision" => "image_rejected",
+                        _ => "failed",
+                    },
+                };
+                return Ok(json!({"status":status}));
+            }
             "test_provider" | "list_models" => {
                 let _guard = rt.session()?;
                 // A chat picker may only query the saved provider it opened on.

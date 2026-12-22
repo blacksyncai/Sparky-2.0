@@ -124,6 +124,36 @@ async fn gateway(
         }
         _ => {}
     }
+    if matches!(model, "see" | "reject-picture") {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        let url = parsed["messages"][0]["content"][1]["image_url"]["url"].as_str();
+        let Some(data) = url.and_then(|v| v.strip_prefix("data:image/jpeg;base64,")) else {
+            return Json(json!({"choices":[{"message":{"role":"assistant","content":"READY"},"finish_reason":"stop"}]})).into_response();
+        };
+        if model == "reject-picture" {
+            return (StatusCode::UNSUPPORTED_MEDIA_TYPE, MARKER).into_response();
+        }
+        let card = image::load_from_memory(&STANDARD.decode(data).unwrap())
+            .unwrap()
+            .to_rgb8();
+        assert_eq!(card.dimensions(), (480, 144));
+        let answer = (0..4)
+            .map(|i| {
+                let [r, g, b] = card.get_pixel(i * 120 + 60, 72).0;
+                if b > 180 {
+                    "blue"
+                } else if r > 180 && g > 180 {
+                    "yellow"
+                } else if g > 120 {
+                    "green"
+                } else {
+                    "red"
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        return Json(json!({"choices":[{"message":{"role":"assistant","content":answer},"finish_reason":"stop"}]})).into_response();
+    }
     let interrupted = model == "cutoff";
     let value = match path {
         "/v1/chat/completions" => {
@@ -297,4 +327,65 @@ async fn cancelled_provider_check_releases_profile_and_never_saves_its_draft() {
     );
     assert_eq!(rt.preferences(), next);
     assert_eq!(host.count(), 2);
+}
+
+#[tokio::test]
+async fn setup_checks_use_only_saved_settings_and_never_credit_a_text_fallback() {
+    let host = Fixture::start().await;
+    let panel = Connections::new(false);
+    for (model, status) in [
+        ("see", "passed"),
+        ("reject-picture", "image_rejected"),
+        ("local", "unexpected"),
+        ("401", "auth"),
+        ("429", "limited"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let prefs = host.settings(Protocol::Chat, model);
+        assert!(!prefs.screen && !prefs.pixels);
+        let rt = Runtime::new(
+            dir.path().into(),
+            Arc::new(Native),
+            keys(),
+            prefs.clone(),
+            Arc::new(Network),
+            Arc::new(|_, _| {}),
+        )
+        .unwrap();
+        let before = host.count();
+        let expected = signature(&prefs);
+        for bad in [
+            json!({"test":"vision","expected":"stale"}),
+            json!({"test":"text","expected":expected,"draft":{"vessel":"gemini"}}),
+            json!({"test":"capture","expected":expected}),
+            json!({"test":"click","expected":expected}),
+        ] {
+            assert!(panel.handle(&rt, "check_hover", bad).await.is_err());
+        }
+        assert_eq!(host.count(), before);
+        let check = panel
+            .handle(
+                &rt,
+                "check_hover",
+                json!({"test":"vision","expected":expected,"image":MARKER}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(check, json!({"status":status}), "{model}");
+        assert_eq!(host.count(), before + 1);
+        assert!(!host.log.requests.lock().unwrap().last().unwrap().2);
+        if model == "reject-picture" {
+            let text = panel
+                .handle(
+                    &rt,
+                    "check_hover",
+                    json!({"test":"text","expected":expected}),
+                )
+                .await
+                .unwrap();
+            assert_eq!(text["status"], "passed");
+        }
+        assert_eq!(rt.preferences(), prefs);
+        assert!(!dir.path().join("settings.json").exists());
+    }
 }
