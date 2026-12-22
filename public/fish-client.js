@@ -1,6 +1,27 @@
 import { AgentSession } from '@fishaudio/agent-client'
 import { tools } from './voice-tools.js'
 export { tools }
+const endings = {
+  user_hangup: 'Call ended',
+  agent_hangup: 'Fish Audio ended the call. Start voice again.',
+  escalated: 'Fish Audio ended the call. Start voice again.',
+  conversation_timeout: 'The Fish Audio call reached its time limit. Start voice again.',
+  llm_endpoint_failure: 'The Fish Audio language model did not respond. Start voice again.',
+  internal_error: 'Fish Audio had a problem and ended the call. Start voice again.',
+}
+export const endMessage = (reason) =>
+  Object.hasOwn(endings, reason)
+    ? endings[reason]
+    : 'Fish Audio disconnected. Check your internet connection, then start voice again.'
+// Show a dropped connection as reconnecting, and clear it only after that.
+export function connectionMode(update) {
+  let lost = false
+  return (status) => {
+    if (status === 'reconnecting') update({ type: 'mode', mode: 'reconnecting' })
+    else if (lost && status === 'connected') update({ type: 'mode', mode: 'listening' })
+    lost = status === 'reconnecting'
+  }
+}
 export async function startFish({ sessionToken, invoke, update, deviceId, microphone = true }) {
   const clientTools = Object.fromEntries(
     tools.map((name) => [
@@ -32,9 +53,9 @@ export async function startFish({ sessionToken, invoke, update, deviceId, microp
         update({ type: 'text', role: 'agent', segmentId, text, final: false }),
       onAgentResponse: ({ segmentId, text }) =>
         update({ type: 'text', role: 'agent', segmentId, text, final: true }),
-      onDisconnect: ({ reason }) => update({ type: 'ended', reason }),
+      onDisconnect: ({ reason }) => update({ type: 'ended', message: endMessage(reason) }),
       onError: (e) => update({ type: 'error', message: e.code || 'Voice session unavailable' }),
-      onStatusChange: (status) => update({ type: 'status', status }),
+      onStatusChange: connectionMode(update),
     },
   })
 }

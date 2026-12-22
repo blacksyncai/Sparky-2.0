@@ -37,12 +37,12 @@ ${sw('incognito_shield', 'Incognito shield', 'Avoid reading anything in Incognit
 ${sw('pixels', 'Include window images', 'Allow snapshots of the active window for tasks and screen questions. Hide private content first.')}
 ${sw('thumbnails', 'Save local previews', 'Keep small screenshots in your activity log. Exports include these images.')}
 </div>
-<div class="group"><h2>System permissions</h2><p class="hint">Desktop control uses Accessibility and Input Monitoring. Access updates automatically. Images and voice are optional.</p>
+<div class="group"><h2>System permissions</h2><p class="hint">Desktop control uses Accessibility and Input Monitoring. Hover notices most changes by itself. Images and voice are optional.</p>
 <div class="provider-line" id="repair-access" hidden><span><strong>Already enabled?</strong><small>Remove the old Hover entry, then add this copy.</small></span><button type="button" class="soft" data-action="reveal-app">Show Hover in Finder</button></div>
 ${Object.entries(permissionNames)
   .map(
     ([kind, title]) =>
-      `<div class="provider-line"><span><strong>${title}</strong><small id="permission-${kind}">Checking</small></span><button class="soft" data-permission="${kind}" type="button">Open settings ${icon('arrow-square-out')}</button></div>`,
+      `<div class="provider-line"><span><strong>${title}</strong><small id="permission-${kind}">Checking</small></span>${kind === 'capture' ? '<button class="soft" type="button" data-action="quit" id="capture-restart" hidden>Quit Hover</button>' : ''}<button class="soft" data-permission="${kind}" type="button">Open settings ${icon('arrow-square-out')}</button></div>`,
   )
   .join('')}
 </div>`
@@ -133,7 +133,13 @@ export function connections({ send, save, refresh, current, notify, protect }) {
     $('#mic-settings').hidden = !permission
     const text = message || defaultHint()
     if (hint.textContent !== text) hint.textContent = text
+    // Names and IDs are withheld until the first grant, so list again once.
+    if (level && !micsListed) {
+      micsListed = true
+      void refreshMics().catch(() => {})
+    }
   })
+  let micsListed = false
   function defaultHint() {
     return $('#direct_mic').checked ? 'Tests the selected device locally for 8 seconds, before Direct input processing.' :
       'Check the input level for 8 seconds. No recording or voice call.'
@@ -174,12 +180,14 @@ export function connections({ send, save, refresh, current, notify, protect }) {
     text: ['Text only', 'Use the keyboard with no cloud voice session.'],
   }
   let dirty = false,
+    baseline = null,
+    askedCapture = false,
     activePanel = 'planner',
     version = null,
     generation = 0
   const phone = phonePanel({ send, notify, protect })
   const bridge = bridgePanel({ send, current, notify, protect })
-  const provider = providerPanel({ current, send, notify, values, changed, probe, protect })
+  const provider = providerPanel({ current, send, notify, values, changed, probe, protect, commit, edited })
   for (const x of all('[data-section]')) {
     x.id = 'settings-' + x.dataset.section
     x.setAttribute('role', 'tabpanel')
@@ -295,45 +303,76 @@ export function connections({ send, save, refresh, current, notify, protect }) {
         ? 'Available'
         : name === 'monitor' && s.permissions.monitor_allowed
           ? 'Reconnecting'
-          : 'Off'
+          : name === 'capture' && s.can_reveal
+            ? 'Off. After you turn it on, quit and reopen Hover.'
+            : 'Off'
+    $('#capture-restart').hidden = !askedCapture || !s.can_reveal || !!s.permissions.capture
     appearance(s)
     $('#repair-access').hidden =
       !s.can_reveal ||
       (s.permissions.accessibility && (s.permissions.monitor || s.permissions.monitor_allowed))
     if (!force && dirty) {
-      if (version && s.settings_id !== version)
-        $('#save-hint').textContent = 'Settings changed. Discard this draft to reload.'
+      if (version && s.settings_id !== version) {
+        // Take over what changed elsewhere, such as the mode or a newly connected
+        // model. Only a field that was edited here as well is a conflict.
+        const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
+        const draft = values()
+        const moved = Object.keys(s.prefs).filter((k) => formField(k) && !same(s.prefs[k], baseline[k]))
+        const conflict = moved.some((k) => !same(draft[k], baseline[k]) && !same(draft[k], s.prefs[k]))
+        if (!conflict) {
+          for (const k of moved) fill(k, s.prefs[k])
+          version = s.settings_id
+          baseline = s.prefs
+          if (!edited().length) return render(s, true)
+          change()
+        }
+        $('#save-hint').textContent = conflict
+          ? 'Settings changed. Discard this draft to reload.'
+          : 'Unsaved changes'
+      }
       return
     }
     version = s.settings_id
-    for (const [k, v] of Object.entries(s.prefs)) {
-      const el = $('#' + (k === 'vessel' ? 'planner' : k === 'workspace' ? 'allow-workspace' : k))
-      if (!el || !root.contains(el)) continue
-      if (el.type === 'checkbox') el.checked = v
-      else {
-        if (el.tagName === 'SELECT' && v && !Array.from(el.options).some((o) => o.value === v))
-          el.insertAdjacentHTML(
-            'beforeend',
-            option(
-              v,
-              k.endsWith('_profile') || ['gemini_locale', 'gemini_voice', 'duplex_voice'].includes(k)
-                ? v
-                : 'Previously selected',
-            ),
-          )
-        el.value = v
-      }
-    }
+    baseline = s.prefs
+    for (const [k, v] of Object.entries(s.prefs)) fill(k, v)
     dirty = false
     $('#discard-settings').hidden = true
     $('#save-hint').textContent = 'Changes apply when you save.'
     change()
   }
+  function fill(k, v) {
+    const el = formField(k)
+    if (!el) return
+    if (el.type === 'checkbox') el.checked = v
+    else {
+      if (el.tagName === 'SELECT' && v && !Array.from(el.options).some((o) => o.value === v))
+        el.insertAdjacentHTML(
+          'beforeend',
+          option(
+            v,
+            k.endsWith('_profile') || ['gemini_locale', 'gemini_voice', 'duplex_voice'].includes(k)
+              ? v
+              : 'Previously selected',
+          ),
+        )
+      el.value = v
+    }
+  }
+  function formField(key) {
+    const el = $('#' + (key === 'vessel' ? 'planner' : key === 'workspace' ? 'allow-workspace' : key))
+    return el && root.contains(el) ? el : null
+  }
+  // The names of the fields whose draft differs from the saved settings.
+  function edited() {
+    const saved = current().prefs
+    const draft = values()
+    return Object.keys(saved).filter((k) => JSON.stringify(draft[k]) !== JSON.stringify(saved[k]))
+  }
   function values() {
     const next = { ...current().prefs }
     for (const key in current().prefs) {
-      const el = $('#' + (key === 'vessel' ? 'planner' : key === 'workspace' ? 'allow-workspace' : key))
-      if (el && root.contains(el))
+      const el = formField(key)
+      if (el)
         next[key] =
           el.type === 'checkbox' ? el.checked : el.type === 'number' ? el.valueAsNumber : el.value.trim()
     }
@@ -343,7 +382,7 @@ export function connections({ send, save, refresh, current, notify, protect }) {
     }
     return next
   }
-  async function commit() {
+  async function commit(onboarded = true) {
     resetCheck()
     if (!$('#preferences').reportValidity()) throw Error('Please check your settings.')
     const v = values()
@@ -356,7 +395,7 @@ export function connections({ send, save, refresh, current, notify, protect }) {
     } else v.timezone = 'local'
     $('#preferences').inert = true
     try {
-      await save({ ...v, onboarded: true }, version)
+      await save({ ...v, onboarded: onboarded || v.onboarded }, version)
       render(current(), true)
     } finally {
       $('#preferences').inert = false
@@ -386,20 +425,62 @@ export function connections({ send, save, refresh, current, notify, protect }) {
         }),
       phone.sync().catch((error) => notify(error, true)),
       bridge.sync().catch((error) => notify(error, true)),
-      navigator.mediaDevices?.enumerateDevices().then((devices) => {
-        if (generation !== id) return
-        const prev = $('#mic').value
-        $('#mic').innerHTML =
-          option('', 'System default') +
-          devices
-            .filter((x) => x.kind === 'audioinput' && x.deviceId)
-            .map((x, i) => option(x.deviceId, x.label || 'Input ' + (i + 1)))
-            .join('')
-        if (prev && !Array.from($('#mic').options).some((o) => o.value === prev))
-          $('#mic').insertAdjacentHTML('beforeend', option(prev, 'Saved input'))
-        $('#mic').value = prev
-      }),
+      refreshMics(),
     ])
+  }
+  let micRequest = 0
+  async function refreshMics() {
+    const id = ++micRequest
+    const devices = await navigator.mediaDevices?.enumerateDevices()
+    if (!devices || id !== micRequest) return
+    const prev = $('#mic').value
+    $('#mic').innerHTML =
+      option('', 'System default') +
+      devices
+        .filter((x) => x.kind === 'audioinput' && x.deviceId)
+        .map((x, i) => option(x.deviceId, x.label || 'Input ' + (i + 1)))
+        .join('')
+    if (prev && !Array.from($('#mic').options).some((o) => o.value === prev))
+      $('#mic').insertAdjacentHTML('beforeend', option(prev, 'Saved input'))
+    $('#mic').value = prev
+  }
+  navigator.mediaDevices?.addEventListener?.('devicechange', () => void refreshMics().catch(() => {}))
+  // Keep a pasted key in its field until it is stored. A busy call, a refused
+  // credential prompt or a stopped server would otherwise lose it.
+  function credentialForm(submit, remove) {
+    const dialog = $('#dialog')
+    const form = $('#credential')
+    const input = form.querySelector('input')
+    const status = form.querySelector('[role=status]')
+    const run = async (task, waiting) => {
+      const actions = [form.querySelector('.primary'), $('#remove-key')]
+      for (const b of actions) b.disabled = true
+      input.readOnly = true
+      status.textContent = waiting
+      try {
+        const done = await task()
+        await refresh()
+        if (form.isConnected) dialog.close()
+        notify(done)
+      } catch (error) {
+        if (!form.isConnected) return notify(error, true)
+        status.textContent = String(error?.message || error)
+        for (const b of actions) b.disabled = false
+        input.readOnly = false
+        input.focus()
+      }
+    }
+    form.onsubmit = (e) => {
+      e.preventDefault()
+      if (!input.readOnly) void run(() => submit(input.value.trim()), 'Checking…')
+    }
+    $('#remove-key').onclick = () => void run(remove, 'Removing…')
+    $('#cancel-key').onclick = () => dialog.close()
+    dialog.onclose = () => {
+      input.value = ''
+      dialog.replaceChildren()
+    }
+    dialog.showModal()
   }
   function editLocalKey() {
     if (
@@ -411,23 +492,12 @@ export function connections({ send, save, refresh, current, notify, protect }) {
     }
     const expected = current().settings_id
     const dialog = $('#dialog')
-    dialog.innerHTML = `<form id="credential"><h2>Local server key</h2><p class="hint">Test key sends the key to ${safe(current().prefs.local_url)} with redirects off. Only test a server you trust. Leave empty to use the saved or environment key. Test again after restarting Hover.</p><input type="password" autocomplete="off" maxlength="2048" placeholder="Paste key" aria-label="Local server key"><div class="button-row"><button class="quiet danger" type="button" id="remove-key">Remove key</button><button type="button" class="soft push" id="cancel-key">Cancel</button><button class="primary">Test key</button></div></form>`
-    const update = (action, value = '') =>
-      protect(null, async () => {
-        $('#credential input').value = ''
-        dialog.close()
-        await send('local_key', { action, value, expected })
-        await refresh()
-        notify(action === 'test' ? 'Key tested for this session' : 'Local key disabled. Environment files are unchanged.')
-      })
-    $('#credential').onsubmit = (e) => {
-      e.preventDefault()
-      update('test', $('#credential input').value.trim())
-    }
-    $('#remove-key').onclick = () => update('forget')
-    $('#cancel-key').onclick = () => dialog.close()
-    dialog.onclose = () => dialog.replaceChildren()
-    dialog.showModal()
+    dialog.innerHTML = `<form id="credential"><h2>Local server key</h2><p class="hint">Test key sends the key to ${safe(current().prefs.local_url)} with redirects off. Only test a server you trust. Leave empty to use the saved or environment key. Test again after restarting Hover.</p><input type="password" autocomplete="off" maxlength="2048" placeholder="Paste key" aria-label="Local server key"><p class="dialog-detail" role="status"></p><div class="button-row"><button class="quiet danger" type="button" id="remove-key">Remove key</button><button type="button" class="soft push" id="cancel-key">Cancel</button><button class="primary">Test key</button></div></form>`
+    const update = (action, value = '') => send('local_key', { action, value, expected })
+    credentialForm(
+      (value) => update('test', value).then(() => 'Key tested for this session'),
+      () => update('forget').then(() => 'Local key disabled. Environment files are unchanged.'),
+    )
   }
   function editKey(name) {
     if (name === 'local') return editLocalKey()
@@ -441,23 +511,12 @@ export function connections({ send, save, refresh, current, notify, protect }) {
     }
     const expected = current().settings_id
     const dialog = $('#dialog')
-    dialog.innerHTML = `<form id="credential"><h2>${services[name]} key</h2><p class="hint">Use a separate key for each service. Your existing key stays hidden.</p>${name === 'compatible' ? '<p class="hint">For ' + safe(current().prefs.compatible_url) + '</p>' : ''}<input type="password" required autocomplete="off" maxlength="2048" placeholder="Paste key" aria-label="New API key"><div class="button-row"><button class="quiet danger" type="button" id="remove-key">Remove saved key</button><button type="button" class="soft push" id="cancel-key">Cancel</button><button class="primary">Save key</button></div></form>`
-    const update = (value) =>
-      protect(null, async () => {
-        $('#credential input').value = ''
-        dialog.close()
-        await send('key', { name, value, expected })
-        await refresh()
-        notify(value ? 'Key saved' : 'Saved override removed')
-      })
-    $('#credential').onsubmit = (e) => {
-      e.preventDefault()
-      update($('#credential input').value.trim())
-    }
-    $('#remove-key').onclick = () => update('')
-    $('#cancel-key').onclick = () => dialog.close()
-    dialog.onclose = () => dialog.replaceChildren()
-    dialog.showModal()
+    dialog.innerHTML = `<form id="credential"><h2>${services[name]} key</h2><p class="hint">Use a separate key for each service. Your existing key stays hidden.</p>${name === 'compatible' ? '<p class="hint">For ' + safe(current().prefs.compatible_url) + '</p>' : ''}<input type="password" required autocomplete="off" maxlength="2048" placeholder="Paste key" aria-label="New API key"><p class="dialog-detail" role="status"></p><div class="button-row"><button class="quiet danger" type="button" id="remove-key">Remove saved key</button><button type="button" class="soft push" id="cancel-key">Cancel</button><button class="primary">Save key</button></div></form>`
+    const update = (value) => send('key', { name, value, expected })
+    credentialForm(
+      (value) => update(value).then((saved) => saved?.notice || 'Key saved'),
+      () => update('').then(() => 'Saved override removed'),
+    )
   }
   function changed() {
     dirty = true
@@ -515,7 +574,13 @@ export function connections({ send, save, refresh, current, notify, protect }) {
         notify('Saved settings restored')
       }
       if (action === 'reveal-app' && e.isTrusted) await send('reveal_app')
-      if (permission) await send('permission', { kind: permission })
+      if (permission) {
+        await send('permission', { kind: permission })
+        if (permission === 'capture') {
+          askedCapture = true
+          render()
+        }
+      }
       if (action === 'refresh') {
         await send('reload_keys', { expected: current().settings_id })
         await refresh()

@@ -14,6 +14,7 @@ test('A stale approval points to the running app and names only unavailable cont
   assert.equal(prompt.label, 'Check Accessibility')
   assert.deepEqual(prompt.steps, [['accessibility', 'Accessibility']])
   assert(prompt.reveal && prompt.hint.includes('this copy'))
+  assert.match(prompt.hint, /^Turn Hover on/)
   assert(!accessPrompt({ ...s, can_reveal: false }, '', true).reveal)
   assert.equal(accessPrompt(state({ accessibility: true }), '', true).label, 'Check Input Monitoring')
 })
@@ -52,6 +53,23 @@ test('An access receipt from a voice tool asks for the permission that blocked i
   assert.deepEqual(accessPrompt(s, 'Check Screen Recording in Desktop setup.').steps, [
     ['capture', 'Screen Recording'],
   ])
+})
+
+test('Screen Recording on a Mac says that Hover must restart', () => {
+  const mac = accessPrompt(state({ accessibility: true, monitor: true }), 'Check Screen Recording in Desktop setup.')
+  assert.match(mac.hint, /quit and reopen/)
+  const other = accessPrompt({ ...state({}), can_reveal: false }, 'Check Screen Recording in Desktop setup.')
+  assert.match(other.hint, /check again automatically/)
+})
+
+test('Common stops explain what to do next', () => {
+  assert.match(desktopHint('Stopped or paused'), /Check what changed/)
+  for (const message of [
+    'Several controls match. Name the row or section.',
+    'Missing or ambiguous control. Several controls share that label. Specify the row, such as ‘click Open in the Budget row’.',
+  ])
+    assert.match(desktopHint(message), /Name the row/)
+  assert.equal(desktopHint('Several controls match. Click here'), '')
 })
 
 test('Desktop help recognizes local stop reasons and keeps untrusted text out of instructions', () => {

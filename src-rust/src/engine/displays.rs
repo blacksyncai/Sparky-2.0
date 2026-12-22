@@ -14,13 +14,14 @@ pub(super) enum TargetDisplay {
 
 fn qualifier(input: &str) -> Option<(TargetDisplay, std::ops::Range<usize>)> {
     static WORDS: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)\b(?:(?:on|to|onto|from) )?(?<which>your|hover'?s|(?:the )?(?:main|primary|other|secondary|side|second)) (?:screen|display|monitor)\b").unwrap()
+        Regex::new(r"(?i)\b(?:(?:on|to|onto|from) )?(?<which>your|hover'?s|(?:the |my )?(?:main|primary|other|secondary|side|second)) (?:screen|display|monitor)\b").unwrap()
     });
     let captures = WORDS.captures(input)?;
     let target = match captures
         .name("which")?
         .as_str()
         .to_ascii_lowercase()
+        .replace("my ", "the ")
         .as_str()
     {
         "your" | "hovers" | "hover's" => TargetDisplay::Widget,
@@ -43,6 +44,7 @@ fn starts_question(input: &str) -> bool {
         "summarize",
         "summarise",
         "tell me",
+        "show me what",
     ]
     .into_iter()
     .any(|prefix| q.starts_with(prefix))
@@ -157,11 +159,10 @@ pub(super) fn open_target(input: &str) -> Result<Option<(TargetDisplay, navigati
     };
     // Only an open request is placed on a display here. "Click Save on the
     // other screen" names a display but is ordinary work for the planner.
-    let wants_open = [
-        "open ", "launch ", "show ", "start ", "go to ", "visit ", "put ", "move ",
-    ]
-    .iter()
-    .any(|verb| open.to_ascii_lowercase().starts_with(verb));
+    // "Move this file to the other screen" is planner work too.
+    let wants_open = ["open ", "launch ", "go to ", "visit "]
+        .iter()
+        .any(|verb| open.to_ascii_lowercase().starts_with(verb));
     let destination =
         navigation::parse(&open).filter(|nav| nav.compare.is_none() && nav.video.is_none());
     match destination {
@@ -349,6 +350,12 @@ fn parse_window_procedure(input: &str) -> Option<WindowProcedure> {
                     | "send window"
                     | "send this window"
                     | "put this window"
+                    | "put the window"
+                    | "move this"
+                    | "move it"
+                    | "send this"
+                    | "send it"
+                    | "put this"
             )
         {
             return Some(WindowProcedure::Tile("move_display", Some(target)));
@@ -434,7 +441,13 @@ impl Run<'_> {
         };
         let display = self.engine.display(target).await?;
         if matches!(destination.destination, navigation::Destination::Url(_)) {
-            destination.browser.get_or_insert("Google Chrome");
+            // Only these browsers can open a separate window for one page.
+            let installed = ["Google Chrome", "Microsoft Edge", "Brave Browser"]
+                .into_iter()
+                .find(|name| navigation::installed_application(name).is_some());
+            destination
+                .browser
+                .get_or_insert(installed.unwrap_or("Google Chrome"));
         }
         self.log(
             "routing",

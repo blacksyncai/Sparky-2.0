@@ -88,6 +88,11 @@ pub(super) fn x_task(goal: &str) -> bool {
     static POSTS: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?i)\b(?:posts?|tweets?|threads?|twitter|on(?:to)? x|x\.com|search x|from x|viral|trending)\b").unwrap()
     });
+    // Finding one account or opening the site is a plain visit. Only ranking,
+    // a set of posts, or Grok by name is a research job.
+    static JOB: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)\b(?:grok|viral|trending|popular|most (?:liked|shared|viewed)|research|rank|(?:posts|tweets|threads) (?:about|on|of|for|from|by|with|that|mentioning))\b").unwrap()
+    });
     static OTHER: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?i)\b(?:don't|do not|without|send|reply to|retweet|publish|dm|click|type|paste|my messages|my bookmarks|my profile|my timeline|my feed)\b").unwrap()
     });
@@ -109,6 +114,7 @@ pub(super) fn x_task(goal: &str) -> bool {
         && NETWORK.is_match(&q)
         && FIND.is_match(&q)
         && POSTS.is_match(&q)
+        && (JOB.is_match(&q) || ranks_posts(&q))
         && !OTHER.is_match(&q)
 }
 
@@ -158,7 +164,27 @@ pub(super) fn web_task(goal: &str) -> bool {
         ))
         .unwrap()
     });
-    let local = LOCAL.is_match(&q);
+    // "The latest email from Sarah" and "the latest file I downloaded" are
+    // the user's own items. "The latest release notes" are not.
+    static OWN: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"\b(?:my|the|our)(?: (?:latest|newest|last|recent|most recent|new|unread|first))+ (?:",
+            r"(?:[\w'-]+ )?(?:e-?mails?|messages?|invoices?|receipts?|screenshots?|attachments?|voicemails?)",
+            r"|(?:files?|folders?|documents?|downloads?|recordings?|notes?|spreadsheets?|sheets?|slides?))\b",
+            r"|\b(?:i|we) (?:just )?(?:downloaded|saved|sent|got|received|made|wrote|took|recorded|exported|edited)\b"
+        ))
+        .unwrap()
+    });
+    let public = [
+        "online",
+        "on the web",
+        "with sources",
+        "with links",
+        "using firecrawl",
+    ]
+    .iter()
+    .any(|s| q.contains(s));
+    let local = LOCAL.is_match(&q) || !public && OWN.is_match(&q);
     let starts = |words: &[&str]| words.iter().any(|w| q.starts_with(w));
     // Explicit research wording always goes to the web.
     if starts(&[
@@ -201,6 +227,20 @@ fn source_list(goal: &str) -> bool {
     ).unwrap()
     });
     LIST.is_match(goal) && !EXPLAIN.is_match(goal)
+}
+
+// The Codex and Claude command line tools take several seconds just to start.
+// A voice tool call has 85 seconds in total, so there is room to wait for them.
+fn summary_time(vessel: crate::settings::Vessel, x: bool, voice: bool) -> Duration {
+    use crate::settings::Vessel;
+    let starts_a_tool = matches!(vessel, Vessel::Codex | Vessel::Claude);
+    Duration::from_secs(match (x, voice, starts_a_tool) {
+        (_, true, true) => 20,
+        (true, _, false) => 7,
+        (_, true, false) => 6,
+        (_, _, false) => 20,
+        (_, _, true) => 40,
+    })
 }
 
 // Keep a contiguous relevant passage from each source. This skips long
@@ -518,13 +558,7 @@ impl Run<'_> {
                 self.via.push_str(&format!(" + {}", c.p.executor()));
             }
             let reply = tokio::time::timeout(
-                Duration::from_secs(if x {
-                    7
-                } else if self.origin == Origin::Voice {
-                    6
-                } else {
-                    20
-                }),
+                summary_time(c.p.vessel, x, self.origin == Origin::Voice),
                 providers::generate(c.http, c.k, c.p, &prompt, None, false),
             )
             .await;
@@ -769,6 +803,11 @@ mod tests {
             assert!(x_task(goal), "{goal}");
         }
         for goal in [
+            "Pull up Twitter",
+            "Pull up x.com",
+            "Open Twitter and search for the Raptors game",
+            "Look up Elon Musk on Twitter",
+            "Find the tweet I just had open",
             "Open X",
             "Open Grok",
             "Find my X bookmarks",
@@ -788,6 +827,34 @@ mod tests {
         ] {
             assert!(web_task(goal), "{goal}");
         }
+        for goal in [
+            "Find the latest email from Sarah",
+            "Find the latest invoice from Adobe",
+            "Look up the latest message from Bob",
+            "Find the latest file I downloaded",
+            "Find the latest PDF attachment",
+        ] {
+            assert!(!web_task(goal), "{goal}");
+        }
+        for goal in [
+            "Find the latest release notes for Rust",
+            "Find the latest news about the new iPhone photos app",
+            "Find the latest documents from NASA online",
+            "Look up the latest reviews of the best laptop",
+        ] {
+            assert!(web_task(goal), "{goal}");
+        }
         assert!(!web_task("Open Safari and click Research"));
+    }
+
+    #[test]
+    fn a_summary_waits_long_enough_for_a_command_line_model_to_start() {
+        use crate::settings::Vessel;
+        for (x, voice) in [(true, false), (false, true), (true, true), (false, false)] {
+            let cli = summary_time(Vessel::Codex, x, voice);
+            assert_eq!(cli, summary_time(Vessel::Claude, x, voice));
+            assert!(cli.as_secs() >= 20 && cli > summary_time(Vessel::Gemini, x, voice));
+        }
+        assert_eq!(summary_time(Vessel::Gemini, false, true).as_secs(), 6);
     }
 }

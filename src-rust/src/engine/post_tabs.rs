@@ -216,6 +216,7 @@ pub(super) fn close_request(goal: &str) -> Option<CloseRequest> {
                 | "close those"
                 | "close these"
                 | "close all of them"
+                | "close them all"
                 | "close the tabs"
                 | "close all those tabs"
                 | "close those tabs"
@@ -233,12 +234,19 @@ pub(super) fn close_request(goal: &str) -> Option<CloseRequest> {
 }
 
 pub(super) fn unresolved_tab_follow_up(goal: &str) -> bool {
+    // "Close those two windows" and "close those popups" name other things.
+    // Only a pronoun standing alone can mean the tabs from this chat.
+    static PRONOUN: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(
+            r"^close (?:them|those(?: ones)?)(?:$|[,.;]|\s+(?:all|and|then|but|except|if|when|before|after|for|from|in|on|now|that|you|i|we)\b)|^close those(?: [\w'-]+){0,2} tabs?\b",
+        )
+        .unwrap()
+    });
     let normalized = navigation::without_prefix(crate::utterance::core(goal))
         .trim()
         .to_ascii_lowercase();
     normalized.starts_with("close ")
-        && (normalized.starts_with("close them ")
-            || normalized.starts_with("close those ")
+        && (PRONOUN.is_match(&normalized)
             || (normalized.contains(" tabs")
                 && ["opened", "new tabs", "previous request", "previous task"]
                     .iter()
@@ -493,6 +501,7 @@ struct LinkSelection {
     ids: Vec<usize>,
 }
 
+const MAX_LINKS: usize = 300;
 async fn post_choices(
     engine: &Runtime,
     c: &Session<'_>,
@@ -502,13 +511,22 @@ async fn post_choices(
     if let Some(headings) = article_headings(links) {
         return Ok(headings);
     }
-    ensure!(links.len() <= 300, "The page has too many links to identify its posts reliably. Narrow the page and try again.");
+    let mut pool: Vec<usize> = (0..links.len()).collect();
+    if pool.len() > MAX_LINKS {
+        // A long page is mostly menus and footers. Keep what the page itself
+        // marks as an article or a heading.
+        pool.retain(|&id| links[id].link.article > 0 || links[id].link.heading);
+    }
+    ensure!(
+        (1..=MAX_LINKS).contains(&pool.len()),
+        "The page has too many links to identify its posts reliably. Narrow the page and try again."
+    );
     static INLINE_URL: LazyLock<regex::Regex> =
         LazyLock::new(|| regex::Regex::new(r#"(?i)\b(?:https?://|www\.)[^\s<>"']+"#).unwrap());
-    let evidence: Vec<_> = links
+    let evidence: Vec<_> = pool
         .iter()
-        .enumerate()
-        .map(|(id, candidate)| {
+        .map(|&id| {
+            let candidate = &links[id];
             let label = INLINE_URL.replace_all(&candidate.link.label, "[link]");
             json!({"id":id, "label":short(&c.k.redactor.display(&label), 160),
             "route":short(&c.k.redactor.display(candidate.url.path()), 100),
@@ -530,7 +548,7 @@ Candidates: {evidence}"#
     let selection: LinkSelection = serde_json::from_value(providers::object(&raw)?)
         .context("The model returned an invalid list of post links")?;
     ensure!(
-        selection.ids.iter().all(|&i| i < links.len()),
+        selection.ids.iter().all(|i| pool.contains(i)),
         "The model selected a link outside the current page"
     );
     Ok(selection
@@ -763,14 +781,10 @@ impl Run<'_> {
             );
         }
         if let Some(limit) = limit {
-            ensure!(
-                choices.len() >= limit,
-                "Only {} matching posts or links are visible on the source page.",
-                choices.len()
-            );
             choices.truncate(limit);
         }
         let total = choices.len();
+        let short_by = limit.is_some_and(|limit| total < limit);
         ensure!(
             total > 0,
             "I couldn’t identify any matching {} on this page.",
@@ -894,11 +908,14 @@ impl Run<'_> {
                 Err(e) => bail!("Verified {opened} of {total} new {place}. {e}"),
             };
         }
-        let answer = if total == 1 {
+        let mut answer = if total == 1 {
             format!("Opened 1 {noun} in a new {}.", destination.noun(false))
         } else {
             format!("Opened {total} {noun} in separate {place}.")
         };
+        if short_by {
+            answer.push_str(" That is all I could find on this page.");
+        }
         self.log(
             "verified",
             &answer,
@@ -1229,6 +1246,26 @@ mod tests {
             "Close the tabs that were opened and start a download."
         ));
         assert!(!unresolved_tab_follow_up("Close the second tab."));
+        for goal in [
+            "Close those popups",
+            "Close those two windows",
+            "Close those notifications and open Mail",
+            "Close them-only-in-name.txt",
+        ] {
+            assert!(!unresolved_tab_follow_up(goal), "{goal}");
+            assert!(close_request(goal).is_none(), "{goal}");
+        }
+        for goal in [
+            "Close them and start a download",
+            "Close those except the first one",
+            "Close those two tabs",
+        ] {
+            assert!(unresolved_tab_follow_up(goal), "{goal}");
+        }
+        assert_eq!(
+            close_request("Close them all, please.").map(|r| r.explicit),
+            Some(false)
+        );
         assert!(counted.scope == Some(Scope::Posts) && counted.unpinned && !counted.explicit);
     }
 

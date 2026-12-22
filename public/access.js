@@ -42,8 +42,11 @@ export function accessPrompt(state, issue = '', setup = false) {
       reveal,
       label: 'Check ' + steps[0][1],
       hint: reveal
-        ? 'Already on? Remove the old Hover entry, then add this copy.'
-        : 'Allow access in system settings. Hover will check again automatically.',
+        ? 'Turn Hover on. Already on? Remove it, then add this copy.'
+        : steps[0][0] === 'capture' && state.can_reveal
+          ? // macOS reports this grant only to a newly started process.
+            'Turn Hover on in System Settings, then quit and reopen it.'
+          : 'Allow access in system settings. Hover will check again automatically.',
     }
   }
   if (desktop && access.reconnecting && (setup || !focus || focus === 'Input Monitoring'))
@@ -76,6 +79,12 @@ export function desktopHint(message) {
     case 'Action sent once. Check its result.':
     case 'Input sent. Focus changed, so verification stopped.':
       return 'The action may have worked. Check the destination for changes before sending anything again.'
+    case 'Stopped or paused':
+      return 'Mouse or keyboard input interrupted this step. Check what changed, then leave the mouse and keyboard alone while Hover works.'
+    case 'Several controls match. Name the row or section.':
+    case 'Missing or ambiguous control':
+    case 'Missing or ambiguous control. Several controls share that label. Specify the row, such as ‘click Open in the Budget row’.':
+      return 'Name the row, section or window with the control, exactly as it appears on screen.'
     case 'Untrusted instructions detected':
     case 'I stopped before sharing an untrusted screen or taking another action.':
       return 'Review the page yourself. Close untrusted content and keep Hover’s safety checks on.'

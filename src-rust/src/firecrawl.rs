@@ -616,11 +616,10 @@ impl Research<'_> {
             let required = schema["properties"]["items"]["items"]["required"]
                 .as_array()
                 .context("Invalid columns")?;
+            fill_columns(&mut data, required);
             ensure!(
-                data.iter().all(|r| required
-                    .iter()
-                    .all(|k| r[k.as_str().unwrap_or("")].is_string())),
-                "Some requested fields could not be extracted"
+                !data.is_empty(),
+                "None of the requested fields could be found on those pages"
             );
         }
         for row in &mut data {
@@ -637,6 +636,23 @@ impl Research<'_> {
         })
     }
 }
+/// One missing cell must not discard the whole table. Leave it blank, keep
+/// numbers as text, and drop only the rows that have none of the columns.
+fn fill_columns(rows: &mut Vec<Value>, columns: &[Value]) {
+    rows.retain_mut(|row| {
+        let mut found = false;
+        for key in columns.iter().filter_map(Value::as_str) {
+            let text = match &row[key] {
+                Value::Null => String::new(),
+                Value::String(text) => text.clone(),
+                other => other.to_string(),
+            };
+            found |= !text.trim().is_empty();
+            row[key] = json!(text);
+        }
+        found
+    });
+}
 fn redact_value(value: &mut Value, r: &crate::guard::Redactor) {
     match value {
         Value::Object(o) => o.values_mut().for_each(|v| redact_value(v, r)),
@@ -649,6 +665,22 @@ fn redact_value(value: &mut Value, r: &crate::guard::Redactor) {
 #[cfg(test)]
 mod interactive_tests {
     use super::*;
+    #[test]
+    fn a_missing_cell_is_left_blank_and_keeps_the_table() {
+        let mut rows = vec![
+            json!({"name":"Lamp","price":19.99,"source":"https://a.example"}),
+            json!({"name":"Desk","price":null,"source":"https://b.example"}),
+            json!({"name":"","source":"https://c.example"}),
+        ];
+        fill_columns(&mut rows, &[json!("name"), json!("price")]);
+        assert_eq!(
+            rows,
+            vec![
+                json!({"name":"Lamp","price":"19.99","source":"https://a.example"}),
+                json!({"name":"Desk","price":"","source":"https://b.example"}),
+            ]
+        );
+    }
     #[test]
     fn search_intent_does_not_see_table_inside_portable() {
         assert_eq!(

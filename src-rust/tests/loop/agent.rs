@@ -28,6 +28,10 @@ struct Device {
     text_result: Option<&'static str>,
     pending_post_frames: AtomicUsize,
     leave_after_first: bool,
+    /// How many times another app is in front while Grok writes its reply.
+    away: AtomicUsize,
+    /// A linked post that never loads.
+    missing_post: Option<&'static str>,
     browser_fixture: Option<(&'static str, Vec<BrowserLink>)>,
     new_windows: AtomicBool,
     closed_tabs: Mutex<Vec<u64>>,
@@ -85,6 +89,10 @@ impl DesktopDriver for Device {
         self.window.dispatch(w, action, lock, t)
     }
     fn observe(&self, pixels: bool) -> Result<Frame> {
+        assert!(
+            self.window.writes.load(SeqCst) == 0 || self.away.load(SeqCst) == 0,
+            "Read another app's window while waiting for Grok"
+        );
         let read = self.observations.fetch_add(1, SeqCst) + 1;
         if self.slides_from.is_some_and(|from| read >= from) {
             self.window.moved.store(true, SeqCst);
@@ -202,6 +210,9 @@ impl DesktopDriver for Device {
         Ok(())
     }
     fn post_frame(&self, pid: u32, url: &str) -> Result<Option<Frame>> {
+        if self.missing_post.is_some_and(|post| url.contains(post)) {
+            return Ok(None);
+        }
         let frame = self.observe(false)?;
         assert_eq!(frame.window.pid, pid);
         assert_eq!(frame.x_page.url, url);
@@ -346,6 +357,19 @@ impl DesktopDriver for Device {
                 app: "Google Chrome".into(),
                 pid: 17,
                 window: 6,
+                ..Default::default()
+            });
+        }
+        if self.window.writes.load(SeqCst) > 0
+            && self
+                .away
+                .try_update(SeqCst, SeqCst, |n| n.checked_sub(1))
+                .is_ok()
+        {
+            return Ok(LaunchInfo {
+                app: "Mail".into(),
+                pid: 99,
+                window: 9,
                 ..Default::default()
             });
         }
@@ -1104,6 +1128,64 @@ async fn first_results_exclude_navigation_and_unstructured_links() {
 }
 
 #[tokio::test]
+async fn a_page_with_fewer_results_than_asked_opens_the_ones_it_has() {
+    let links = ["https://board.example/a", "https://board.example/b"]
+        .map(|url| browser_link(url, "Result", 0, true));
+    let lab = Scenario::new(
+        Device {
+            browser_fixture: Some(("https://board.example/search", links.into())),
+            ..Default::default()
+        },
+        vec![],
+        screen(),
+    );
+    *lab.rt.mode.lock().unwrap() = Mode::Yolo;
+    let result = lab
+        .run("Open the first five results in new tabs")
+        .await
+        .unwrap();
+    assert_eq!(lab.launches(), 2);
+    assert_eq!(result["opened"], 2);
+    let answer = result["answer"].as_str().unwrap();
+    assert!(answer.contains("all I could find"), "{answer}");
+}
+
+#[tokio::test]
+async fn a_long_page_offers_only_its_articles_and_headings_to_the_model() {
+    let mut links: Vec<_> = (0..350)
+        .map(|n| browser_link(&format!("https://board.example/menu/{n}"), "Menu", 0, false))
+        .collect();
+    links.push(browser_link(
+        "https://board.example/a",
+        "First post",
+        1,
+        true,
+    ));
+    links.push(browser_link(
+        "https://board.example/b",
+        "Second post",
+        2,
+        true,
+    ));
+    for (response, opened) in [(r#"{"ids":[350,351]}"#, 2), (r#"{"ids":[0]}"#, 0)] {
+        let lab = Scenario::new(
+            Device {
+                browser_fixture: Some(("https://board.example/", links.clone())),
+                ..Default::default()
+            },
+            vec![],
+            screen(),
+        );
+        *lab.rt.mode.lock().unwrap() = Mode::Yolo;
+        *lab.plan.post_selection.lock().unwrap() = Some(response);
+        let result = lab.run("Open all of these posts in new tabs").await;
+        assert_eq!(lab.launches(), opened);
+        assert_eq!(result.is_ok(), opened > 0);
+        assert!(!lab.plan.post_evidence.lock().unwrap()[0].contains("Menu"));
+    }
+}
+
+#[tokio::test]
 async fn all_links_on_the_current_page_skip_credential_and_non_web_destinations() {
     let source = "http://board.example/search";
     let valid = "https://docs.example/guide#start";
@@ -1650,7 +1732,8 @@ async fn approved_launch_survives_a_live_source_window_but_not_a_different_one()
     let e = job.await.unwrap().unwrap_err().to_string();
     assert!(e.contains("The source window changed"), "{e}");
     assert_eq!(lab.launches(), 0);
-    // With no review, a clock is fine but changed content still stops.
+    // You named the app, so what the old window shows does not matter, with
+    // or without a review.
     let lab = Scenario::new(
         Device {
             live: true,
@@ -1668,6 +1751,18 @@ async fn approved_launch_survives_a_live_source_window_but_not_a_different_one()
             changing_content: true,
             ..Default::default()
         },
+        vec![launch(), done()],
+        screen(),
+    );
+    lab.rt.select_mode(Mode::Yolo, false).unwrap();
+    assert_eq!(lab.run(GOAL).await.unwrap()["verified"], true);
+    assert_eq!(lab.launches(), 1);
+    // A different window in front still stops it.
+    let lab = Scenario::new(
+        Device {
+            replaced_from: Some(2),
+            ..Default::default()
+        },
         vec![launch()],
         screen(),
     );
@@ -1676,6 +1771,151 @@ async fn approved_launch_survives_a_live_source_window_but_not_a_different_one()
     assert!(e.contains("The source window changed"), "{e}");
     assert!(lab.rt.card().is_none());
     assert_eq!(lab.launches(), 0);
+}
+
+fn hotkey(key: &str) -> AgentMove {
+    AgentMove::Hotkey {
+        key: key.into(),
+        reason: String::new(),
+    }
+}
+
+#[tokio::test]
+async fn a_shared_label_is_chosen_again_by_row_and_sent_once() {
+    let window = || TestWindow {
+        duplicate: true,
+        ..Default::default()
+    };
+    let lab = Scenario::steps(
+        window(),
+        vec![
+            click("Click Refresh Metrics"),
+            AgentMove::Click {
+                goal: "Click Refresh Metrics in the Other row".into(),
+                target: Some("el_002".into()),
+                double: false,
+                reason: String::new(),
+            },
+            done(),
+        ],
+    );
+    lab.rt.select_mode(Mode::Yolo, false).unwrap();
+    lab.run("Refresh the metrics in the other row")
+        .await
+        .unwrap();
+    assert_eq!(lab.clicks(), 1);
+    // A planner that never says which one still stops without input.
+    let lab = Scenario::steps(window(), vec![click("Click Refresh Metrics"); 3]);
+    lab.rt.select_mode(Mode::Yolo, false).unwrap();
+    let e = lab
+        .run("Refresh the metrics")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("share that label"), "{e}");
+    assert_eq!(lab.clicks(), 0);
+}
+
+#[tokio::test]
+async fn text_with_line_breaks_is_corrected_before_anything_is_typed() {
+    let write = |text: &str| AgentMove::Type {
+        goal: "Type the note".into(),
+        target: Some("el_001".into()),
+        text: text.into(),
+        submit: false,
+        reason: String::new(),
+    };
+    let lab = Scenario::new(
+        Device {
+            textedit: true,
+            text_result: Some("one two"),
+            ..Default::default()
+        },
+        vec![write("one\ntwo"), write("hello from Hover"), done()],
+        screen(),
+    );
+    lab.rt.select_mode(Mode::Yolo, false).unwrap();
+    lab.run("Add a short note in this document").await.unwrap();
+    assert_eq!(lab.clicks(), 1);
+}
+
+#[tokio::test]
+async fn a_copy_with_nothing_to_show_does_not_end_the_task() {
+    let stale = TestWindow {
+        stale: true,
+        ..Default::default()
+    };
+    let lab = Scenario::steps(stale, vec![hotkey("copy"), done()]);
+    lab.rt.select_mode(Mode::Yolo, false).unwrap();
+    let v = lab.run("Copy this for me").await.unwrap();
+    assert_eq!((lab.clicks(), &v["verified"]), (1, &Value::Bool(false)));
+    // The model's own report is kept, with the caveat.
+    let answer = v["answer"].as_str().unwrap();
+    assert!(answer.starts_with("Refreshed") && answer.contains("couldn’t verify"));
+}
+
+#[tokio::test]
+async fn an_answer_without_input_is_shown_and_never_reads_as_done() {
+    let lab = Scenario::steps(TestWindow::default(), vec![done()]);
+    let v = lab.run("Dismiss this").await.unwrap();
+    assert_eq!(v["verified"], false);
+    assert_eq!(v["answer"], "Nothing was sent. Refreshed");
+    let lab = Scenario::steps(TestWindow::default(), vec![done()]);
+    let v = lab.run("banana bread recipe").await.unwrap();
+    assert_eq!(v["answer"], "Refreshed");
+    assert_eq!(lab.clicks(), 0);
+}
+
+#[tokio::test]
+async fn a_tab_key_repeats_only_as_often_as_asked() {
+    let lab = Scenario::steps(
+        TestWindow {
+            stale: true,
+            ..Default::default()
+        },
+        vec![hotkey("copy"), hotkey("copy")],
+    );
+    lab.rt.select_mode(Mode::Yolo, false).unwrap();
+    let e = lab.run("Copy this").await.unwrap_err().to_string();
+    assert!(e.contains("repeating"), "{e}");
+    assert_eq!(lab.clicks(), 1);
+    let lab = Scenario::steps(
+        TestWindow {
+            stale: true,
+            ..Default::default()
+        },
+        vec![hotkey("tab"), hotkey("tab"), hotkey("tab"), done()],
+    );
+    lab.rt.select_mode(Mode::Yolo, false).unwrap();
+    lab.run("Press Tab three times").await.unwrap();
+    assert_eq!(lab.clicks(), 3);
+}
+
+#[tokio::test]
+async fn an_answer_to_a_question_continues_the_task() {
+    let lab = Scenario::steps(
+        TestWindow::default(),
+        vec![
+            AgentMove::Clarify {
+                question: "Which metrics?".into(),
+            },
+            done(),
+        ],
+    );
+    let ask = |id: &str, goal: &str| lab.rt.run(id.into(), goal.into(), Origin::Local);
+    assert_eq!(
+        ask("one", "Update the metrics").await.unwrap()["clarification"],
+        true
+    );
+    // The scripted planner counts one screen per history entry in one run.
+    lab.plan.screens.lock().unwrap().clear();
+    ask("two", "the weekly ones").await.unwrap();
+    let prior = lab.plan.prior.lock().unwrap();
+    let (goal, planning) = prior.last().unwrap();
+    assert_eq!(goal, "Update the metrics");
+    let answer = planning.prior_turns.last().unwrap();
+    assert_eq!(answer["request"], "the weekly ones");
+    assert_eq!(answer["reply"], "Which metrics?");
 }
 
 #[tokio::test]
@@ -2061,6 +2301,63 @@ async fn grok_submits_once_waits_and_inspects_three_new_posts() {
         .contains("Checked 3 posts"));
     assert_eq!(lab.rt.store.conversation().unwrap().len(), 1);
     assert_eq!(lab.rt.lock.state(), "idle");
+}
+
+#[tokio::test]
+async fn grok_waits_for_its_page_to_come_back_without_reading_another_app() {
+    let lab = Scenario::new(
+        Device {
+            grok: true,
+            away: AtomicUsize::new(2),
+            window: TestWindow {
+                stale: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        vec![],
+        screen(),
+    );
+    lab.rt.select_mode(Mode::Yolo, false).unwrap();
+    let result = lab
+        .run("go on X and find me the most viral examples of using astra 6.3 using grok")
+        .await
+        .unwrap();
+    assert_eq!(lab.d.away.load(SeqCst), 0);
+    assert_eq!((lab.clicks(), lab.launches()), (1, 4));
+    assert_eq!(result["rows"].as_array().unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn one_post_that_does_not_load_does_not_hide_the_others() {
+    let lab = Scenario::new(
+        Device {
+            grok: true,
+            missing_post: Some("/first/"),
+            window: TestWindow {
+                stale: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        vec![],
+        screen(),
+    );
+    lab.rt.select_mode(Mode::Yolo, false).unwrap();
+    let result = lab
+        .run("go on X and find me the most viral examples of using astra 6.3 using grok")
+        .await
+        .unwrap();
+    assert_eq!((lab.clicks(), lab.launches()), (1, 4));
+    let authors: Vec<_> = result["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["author"].as_str().unwrap())
+        .collect();
+    assert_eq!(authors, ["@second", "@third"]);
+    let answer = result["answer"].as_str().unwrap();
+    assert!(answer.contains("One linked post did not load."), "{answer}");
 }
 
 #[tokio::test]

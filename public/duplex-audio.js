@@ -1,5 +1,8 @@
 import { Player, bytes64 } from './playout.js'
 
+// Speech pauses are shorter than this. A longer gap ends a stopped reply.
+export const HUSH_MS = 700
+
 // Start collecting candidates locally. Never exchange an offer just to find
 // out that this webview cannot use WebRTC. The original offer contains no
 // newly gathered local addresses.
@@ -34,6 +37,22 @@ export class DirectAudio {
     this.peer.send('voice_input', { id: this.peer.id, kind, value }).catch(() => {
       if (!this.closed) this.peer.fail('Gemini audio channel closed')
     })
+  }
+  hush() {
+    this.player.stop()
+    this.quiet = 0
+  }
+  push(data) {
+    if (this.quiet === undefined) return this.player.push(data)
+    const samples = new Int16Array(Uint8Array.from(atob(data), (c) => c.charCodeAt(0)).buffer)
+    for (let i = 0; i < samples.length; i++) {
+      this.quiet = Math.abs(samples[i]) < 160 ? this.quiet + 1 : 0
+      if (this.quiet < 24 * HUSH_MS) continue
+      this.quiet = undefined
+      const rest = samples.subarray(i + 1)
+      if (rest.length) this.player.push(bytes64(rest))
+      return
+    }
   }
   async start() {
     const { context, media, id, send } = this.peer

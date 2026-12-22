@@ -7,6 +7,20 @@ use dial::Socket;
 const URL: &str = "wss://api.fish.audio/v1/realtime?model=realtime-1-mini";
 const DEFAULT_VOICE: &str = "2321552f1b0d4120b89e59a108bfa9d7";
 const WORKFLOW_SAVED: &str = "Workflow saved.";
+// How long a tool call may wait for the caller's transcript.
+const TRANSCRIPT_WAIT: Duration = Duration::from_secs(2);
+const MAX_FAILURES: u8 = 3;
+
+// The spoken clip did not arrive. The model already holds the tool result, so
+// point to it. Never repeat web text or an error here as the caller's words.
+fn read_aloud() -> [Value; 3] {
+    let request = "Hover's spoken result did not play. Tell the caller the latest result from Hover in one short reply. If there is none, ask them to check Hover. Do not call a tool.";
+    [
+        json!({"type":"response.cancel"}),
+        json!({"type":"conversation.item.create","item":{"type":"message","role":"user","content":[{"type":"input_text","text":request}]}}),
+        json!({"type":"response.create"}),
+    ]
+}
 
 fn selected_voice<'a>(selection: &'a str, account_voice: &'a str) -> &'a str {
     match (selection, account_voice) {
@@ -395,6 +409,12 @@ struct Captions {
     transcribing: Option<String>,
     held_desktop_calls: Vec<Value>,
     stop_deadline: Option<tokio::time::Instant>,
+    held_deadline: Option<tokio::time::Instant>,
+    // A tool that starts after a spoken summary has its own result to report.
+    follow_up: bool,
+    // Some(false) waits for the requested reading, Some(true) plays it.
+    rereading: Option<bool>,
+    failures: u8,
     voice_change: Option<String>,
     local_task: Option<String>,
     spoken_image_ratio: Option<&'static str>,
@@ -414,6 +434,27 @@ fn speech_packet(frame: &Value) -> Result<&str> {
         .context("Invalid speech packet")
 }
 impl Captions {
+    fn captioned(&self) -> bool {
+        !self.receipt_sent
+            && self.voice_change.is_none()
+            && self.local_task.is_none()
+            && !self.workflow_save_handled
+    }
+    // One failed reply is a failed turn. Only repeated failures end the call.
+    fn failed(&mut self) -> Result<()> {
+        self.failures += 1;
+        ensure!(self.failures < MAX_FAILURES, FISH_TROUBLE);
+        Ok(())
+    }
+    // Release calls whose transcript never came. Their turn has not changed.
+    fn release_held(&mut self, owner: &Voice, rt: &Arc<Runtime>, id: &str) -> Result<()> {
+        self.held_deadline = None;
+        self.stop_deadline = None;
+        self.transcribing = None;
+        self.workflow_input = None;
+        let held = std::mem::take(&mut self.held_desktop_calls);
+        self.dispatch(owner, rt, id, held)
+    }
     fn dispatch(
         &mut self,
         owner: &Voice,
@@ -474,6 +515,8 @@ impl Captions {
             if self.stop_deadline.is_none() && calls.iter().any(|call| call["name"] == STOP) {
                 self.stop_deadline = Some(tokio::time::Instant::now() + Duration::from_millis(500));
             }
+            self.held_deadline
+                .get_or_insert_with(|| tokio::time::Instant::now() + TRANSCRIPT_WAIT);
             self.held_desktop_calls.extend(calls);
             return Ok(());
         }
@@ -481,11 +524,13 @@ impl Captions {
         owner.schedule_batch(rt.clone(), id, &calls, self.stopped_response)?;
         self.stopped_response |= calls.iter().any(|call| call["name"] == STOP);
         self.delivery.started(&calls);
+        self.follow_up |= std::mem::take(&mut self.receipt_sent);
         Ok(())
     }
 
     fn abandon_pending(&mut self, owner: &Voice, rt: &Arc<Runtime>, id: &str) -> Result<()> {
         self.stop_deadline = None;
+        self.held_deadline = None;
         let calls = std::mem::take(&mut self.held_desktop_calls);
         if !calls.is_empty() {
             // schedule_batch always executes Stop first. Answer all other
@@ -595,6 +640,8 @@ impl Captions {
                 self.workflow_saved = false;
                 self.workflow_save_handled = false;
                 self.receipt_sent = false;
+                self.follow_up = false;
+                self.rereading = None;
                 self.workflow_turn.cancel();
                 self.workflow_turn = CancellationToken::new();
                 send(json!({"type":"interrupt"}));
@@ -652,6 +699,7 @@ impl Captions {
                         cancel_filler = true;
                     }
                     self.stop_deadline = None;
+                    self.held_deadline = None;
                     let held = std::mem::take(&mut self.held_desktop_calls);
                     self.dispatch(owner, rt, id, held)?;
                 }
@@ -665,12 +713,7 @@ impl Captions {
                     true,
                 );
             }
-            "response.output_audio_transcript.delta"
-                if !self.receipt_sent
-                    && self.voice_change.is_none()
-                    && self.local_task.is_none()
-                    && !self.workflow_save_handled =>
-            {
+            "response.output_audio_transcript.delta" if self.captioned() => {
                 if item != self.item {
                     self.text.clear();
                     self.item = item.to_owned()
@@ -681,23 +724,19 @@ impl Captions {
                     caption("agent", &self.text, false);
                 }
             }
-            "response.output_audio_transcript.done"
-                if !self.receipt_sent
-                    && self.voice_change.is_none()
-                    && self.local_task.is_none()
-                    && !self.workflow_save_handled =>
-            {
+            "response.output_audio_transcript.done" if self.captioned() => {
                 let text = frame["transcript"].as_str().unwrap_or(&self.text);
                 caption("agent", text, true);
                 self.text.clear();
             }
-            "response.output_audio.delta"
-                if !self.receipt_sent
-                    && self.voice_change.is_none()
-                    && self.local_task.is_none()
-                    && !self.workflow_save_handled =>
+            // The reading's words are already in the log. Play only its audio.
+            "response.output_audio.delta" if self.captioned() || self.rereading == Some(true) => {
+                send(json!({"type":"audio","data":speech_packet(frame)?,"follow":self.follow_up}));
+            }
+            "response.output_item.added"
+                if self.rereading == Some(false) && frame["item"]["type"] == "message" =>
             {
-                send(json!({"type":"audio","data":speech_packet(frame)?}));
+                self.rereading = Some(true);
             }
             "response.output_item.done" => {
                 // Dispatch completed function_call items immediately instead of
@@ -712,10 +751,22 @@ impl Captions {
             }
             "response.done" => {
                 let response = &frame["response"];
-                ensure!(
-                    response["status"] != "failed",
-                    "Fish Realtime could not answer"
-                );
+                if self.rereading == Some(true) {
+                    self.rereading = None;
+                }
+                if response["status"] == "failed" {
+                    self.dispatched.clear();
+                    self.stopped_response = false;
+                    self.failed()?;
+                    send(json!({"type":"turn"}));
+                    send(
+                        json!({"type":"error","message":"Fish could not answer. Say that again."}),
+                    );
+                    return Ok(cancel_filler);
+                }
+                if response["status"] == "completed" {
+                    self.failures = 0;
+                }
                 let mut calls = committed(response);
                 let had_dispatched = !self.dispatched.is_empty();
                 calls.retain(|c| {
@@ -743,7 +794,10 @@ impl Captions {
                     Some("response_cancel_not_active" | "no_active_response")
                 ) =>
             {
-                bail!("Fish Realtime session interrupted")
+                self.failed()?;
+                send(
+                    json!({"type":"error","message":"Fish reported a problem. Ask again if needed."}),
+                );
             }
             _ => {}
         }
@@ -900,6 +954,7 @@ impl Voice {
         }
         let owner = self.clone();
         let session = id.to_owned();
+        let (unplayed_tx, mut unplayed_rx) = mpsc::channel::<CancellationToken>(4);
         tokio::spawn(async move {
             let mut state = Captions::default();
             let mut pending: Option<(VoiceUpdate, String, tokio::time::Instant)> = None;
@@ -912,6 +967,7 @@ impl Voice {
                 loop {
                     let deadline = pending.as_ref().map(|update| update.2);
                     let stop_deadline = state.stop_deadline;
+                    let held_deadline = state.held_deadline;
                     let mut task_reply = None;
                     tokio::select! {
                         biased;
@@ -921,9 +977,25 @@ impl Voice {
                             state.transcribing = None;
                             state.workflow_input = None;
                         }
+                        _ = async { tokio::time::sleep_until(held_deadline.unwrap()).await }, if held_deadline.is_some() => {
+                            state.release_held(&owner, &rt, &session)?;
+                        }
+                        Some(turn) = unplayed_rx.recv() => {
+                            if !turn.is_cancelled() {
+                                state.rereading = Some(false);
+                                for event in read_aloud() {
+                                    timeout(VOICE_WRITE_TIMEOUT, writer.send(Message::Text(event.to_string().into())))
+                                        .await
+                                        .context("Voice send timed out")??;
+                                }
+                            }
+                        }
                         _ = keepalive.tick() => {
                             if started.elapsed() >= VOICE_MAX_DURATION {
                                 bail!(CALL_LIMIT);
+                            }
+                            if owner.working(&session) {
+                                last_activity = tokio::time::Instant::now();
                             }
                             if last_activity.elapsed() >= VOICE_IDLE_TIMEOUT {
                                 bail!(IDLE_LIMIT);
@@ -933,8 +1005,8 @@ impl Voice {
                                 .context("Voice keepalive timed out")??;
                         }
                         packet=reader.next()=>{
-                            let Some(message)=packet.transpose()? else {break};
-                            if message.is_close(){break}
+                            let Some(message)=packet.transpose()? else {bail!(FISH_ENDED)};
+                            if message.is_close(){bail!(fish_closed(close_code(Some(&message))))}
                             if message.is_ping(){
                                 timeout(VOICE_WRITE_TIMEOUT, writer.send(Message::Pong(message.into_data())))
                                     .await
@@ -1023,12 +1095,14 @@ impl Voice {
                             .take_workflow_confirmation()
                             .map(|turn| (WORKFLOW_SAVED.to_owned(), turn))
                     }) {
-                        let (rt, session, keys, voice, life) = (
+                        let (rt, session, keys, voice, life, unplayed, follow) = (
                             rt.clone(),
                             session.clone(),
                             keys.clone(),
                             voice.clone(),
                             life.clone(),
+                            unplayed_tx.clone(),
+                            state.follow_up,
                         );
                         tokio::spawn(async move {
                             let audio = tokio::select! { biased;
@@ -1046,8 +1120,11 @@ impl Voice {
                                 rt.event(
                                     "voice",
                                     json!({"type":if text == WORKFLOW_SAVED { "workflow_receipt" } else { "task_receipt" },"id":session,
-                                    "data":audio,"text":text}),
+                                    "data":audio,"text":text,"follow":follow}),
                                 );
+                                if audio.is_none() {
+                                    let _ = unplayed.send(turn).await;
+                                }
                             }
                         });
                     }
@@ -1417,6 +1494,216 @@ mod tests {
             assert_eq!(results[0]["response"]["stopped"], true);
             assert!(results[1]["response"]["error"].is_string());
         }
+    }
+
+    struct Lab {
+        _dir: tempfile::TempDir,
+        rt: Arc<Runtime>,
+        owner: Voice,
+        id: String,
+        replies: mpsc::Receiver<Value>,
+        events: std::sync::mpsc::Receiver<Value>,
+    }
+    fn lab() -> Lab {
+        use crate::{engine::Network, platform::Native, settings::Prefs};
+        let dir = tempfile::tempdir().unwrap();
+        let (tx, events) = std::sync::mpsc::channel();
+        let rt = Arc::new(
+            Runtime::new(
+                dir.path().into(),
+                Arc::new(Native),
+                Keys::default(),
+                Prefs {
+                    voice: Speech::FishRealtime,
+                    embedding: false,
+                    ..Prefs::default()
+                },
+                Arc::new(Network),
+                Arc::new(move |kind, v| {
+                    if kind == "voice" || kind == "ui_request" {
+                        let _ = tx.send(v);
+                    }
+                }),
+            )
+            .unwrap(),
+        );
+        let owner = Voice::default();
+        let mut opening = owner
+            .reserve(&rt, Speech::FishRealtime, Uuid::new_v4())
+            .unwrap();
+        let id = opening.id.clone();
+        let (send, replies) = mpsc::channel(8);
+        {
+            let mut active = owner.call.lock().unwrap();
+            let call = active.as_mut().unwrap();
+            call.send = Some(send);
+            call.ready = true;
+        }
+        opening.connected = true;
+        drop(opening);
+        Lab {
+            _dir: dir,
+            rt,
+            owner,
+            id,
+            replies,
+            events,
+        }
+    }
+    impl Lab {
+        fn feed(&self, state: &mut Captions, frame: Value) -> Result<bool> {
+            state.receive(&self.owner, &self.rt, &self.id, &frame)
+        }
+        fn kinds(&self) -> Vec<String> {
+            self.events
+                .try_iter()
+                .map(|v| v["type"].as_str().unwrap_or_default().to_owned())
+                .collect()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_second_tool_after_a_spoken_summary_can_still_report_its_result() {
+        let lab = lab();
+        let mut state = Captions::default();
+        let audio = json!({"type":"response.output_audio.delta","item_id":"m","delta":"AAABAA=="});
+        state.receipt_sent = true;
+        lab.feed(&mut state, audio.clone()).unwrap();
+        assert!(lab.kinds().is_empty());
+        lab.feed(
+            &mut state,
+            json!({"type":"response.output_item.done","item":{"type":"function_call",
+                "call_id":"next","name":"save_memory","arguments":"{\"fact\":\"blue lantern\"}","status":"completed"}}),
+        )
+        .unwrap();
+        lab.feed(&mut state, audio).unwrap();
+        let played: Vec<_> = lab
+            .events
+            .try_iter()
+            .filter(|v| v["type"] == "audio")
+            .collect();
+        assert_eq!(played.len(), 1);
+        assert_eq!(played[0]["follow"], true);
+    }
+
+    #[tokio::test]
+    async fn one_failed_reply_keeps_the_call_and_three_in_a_row_end_it() {
+        let lab = lab();
+        let mut state = Captions::default();
+        let failed = || json!({"type":"response.done","response":{"status":"failed"}});
+        lab.feed(&mut state, failed()).unwrap();
+        lab.feed(&mut state, json!({"type":"error","error":{"code":"x"}}))
+            .unwrap();
+        assert_eq!(lab.kinds(), ["turn", "error", "error"]);
+        let done = json!({"type":"response.done","response":{"status":"completed","output":[]}});
+        lab.feed(&mut state, done).unwrap();
+        lab.feed(&mut state, failed()).unwrap();
+        lab.feed(&mut state, failed()).unwrap();
+        let end = lab.feed(&mut state, failed()).map(|_| ());
+        assert_eq!(end_message(&end, "Disconnected"), FISH_TROUBLE);
+    }
+
+    #[tokio::test]
+    async fn a_missing_transcript_releases_the_held_call() {
+        let mut lab = lab();
+        let mut state = Captions::default();
+        lab.feed(
+            &mut state,
+            json!({"type":"input_audio_buffer.speech_started","item_id":"one"}),
+        )
+        .unwrap();
+        // A held Stop keeps its own shorter limit. This call is ordinary work.
+        let call = json!({"id":"work","name":"run_desktop_task","args":{}});
+        state
+            .dispatch(&lab.owner, &lab.rt, &lab.id, vec![call])
+            .unwrap();
+        assert!(lab.replies.try_recv().is_err());
+        assert!(state.stop_deadline.is_none());
+        let limit = state.held_deadline.unwrap();
+        assert!(limit <= tokio::time::Instant::now() + TRANSCRIPT_WAIT);
+        state.release_held(&lab.owner, &lab.rt, &lab.id).unwrap();
+        assert!(state.held_deadline.is_none() && state.transcribing.is_none());
+        let reply = timeout(Duration::from_secs(1), lab.replies.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let answer = &reply["toolResponse"]["functionResponses"][0];
+        assert_eq!(answer["id"], "work");
+        assert_ne!(
+            answer["response"]["error"],
+            "The user cancelled this action."
+        );
+    }
+
+    #[tokio::test]
+    async fn stop_answers_the_calls_it_cancelled() {
+        let mut lab = lab();
+        let view = json!({"id":"view","name":"control_app_ui","args":{"tab":"studio"}});
+        lab.owner
+            .schedule(lab.rt.clone(), &lab.id, &[view])
+            .unwrap();
+        while !lab.owner.working(&lab.id) {
+            tokio::task::yield_now().await;
+        }
+        let stop = json!({"id":"stop","name":STOP});
+        lab.owner
+            .schedule(lab.rt.clone(), &lab.id, &[stop])
+            .unwrap();
+        let mut answered = HashMap::new();
+        for _ in 0..2 {
+            let reply = timeout(Duration::from_secs(1), lab.replies.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            let answer = reply["toolResponse"]["functionResponses"][0].clone();
+            answered.insert(answer["id"].as_str().unwrap().to_owned(), answer);
+        }
+        assert_eq!(answered["stop"]["response"]["stopped"], true);
+        assert_eq!(
+            answered["view"]["response"]["error"],
+            "The user cancelled this action."
+        );
+        assert!(!lab.owner.working(&lab.id));
+    }
+
+    #[tokio::test]
+    async fn a_missing_clip_is_read_by_the_live_voice_without_reopening_the_turn() {
+        let events = read_aloud();
+        assert_eq!(events[0]["type"], "response.cancel");
+        assert_eq!(events[1]["item"]["content"][0]["type"], "input_text");
+        assert_eq!(events[2]["type"], "response.create");
+
+        let lab = lab();
+        let mut state = Captions {
+            receipt_sent: true,
+            local_task: Some("task".into()),
+            rereading: Some(false),
+            ..Captions::default()
+        };
+        let audio =
+            |item| json!({"type":"response.output_audio.delta","item_id":item,"delta":"AAABAA=="});
+        // The cancelled reply stays muted until the requested one begins.
+        lab.feed(&mut state, audio("old")).unwrap();
+        lab.feed(
+            &mut state,
+            json!({"type":"response.done","response":{"status":"cancelled"}}),
+        )
+        .unwrap();
+        assert!(lab.kinds().is_empty());
+        lab.feed(
+            &mut state,
+            json!({"type":"response.output_item.added","item":{"type":"message","id":"new"}}),
+        )
+        .unwrap();
+        lab.feed(&mut state, audio("new")).unwrap();
+        assert_eq!(lab.kinds(), ["audio"]);
+        lab.feed(
+            &mut state,
+            json!({"type":"response.done","response":{"status":"completed","output":[]}}),
+        )
+        .unwrap();
+        lab.feed(&mut state, audio("later")).unwrap();
+        assert!(lab.kinds().is_empty());
     }
 
     #[test]

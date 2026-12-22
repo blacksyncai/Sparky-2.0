@@ -5,7 +5,7 @@ use crate::{
     platform::{self, DesktopDriver},
     providers,
     research::Research,
-    settings::{http, Keys, Prefs, Vessel},
+    settings::{http, Keys, Prefs},
     store::Store,
     workflow::{self, PlanningContext, Workflow, WorkflowStep},
 };
@@ -255,6 +255,9 @@ pub fn understand(intent: &str, confidence: f64, plan: bool, said: &str) -> Unde
     out.lane = match intent {
         _ if canonical.is_some() => None,
         "desktop_action" => Some((Lane::DesktopReflex, plan)),
+        // This guess is made without the screen. A weak one must not settle
+        // that the request is only talk.
+        "conversation" | "code_help" if confidence < 0.75 => None,
         "conversation" => Some((Lane::VoiceAnswerOnly, false)),
         "code_help" => Some((Lane::CodingAgentHandoff, false)),
         // A procedure intent whose argument was not found, or an answer that
@@ -317,6 +320,8 @@ struct Run<'a> {
     workflow_steps: Vec<WorkflowStep>,
     workflow_uncertain: bool,
     workflow_parent: Option<String>,
+    /// Windows that existed just before the last input.
+    known_windows: Vec<u64>,
 }
 impl Drop for Run<'_> {
     fn drop(&mut self) {
@@ -912,7 +917,15 @@ fn looks_like_image_request(goal: &str) -> bool {
     static EXISTING: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r"^(?:make|render|design|draw) (?:the|this|that|my|our|its|current) (?:\w+ )?(?:image|picture|photo|infographic|thumbnail|poster|logo|artwork|colou?rs?)\b").unwrap()
     });
-    wants_create && image_word && !EXISTING.is_match(q) && !crate::controls::image_instructions(q)
+    // "Create a new slide with a picture" makes a slide, not a picture.
+    static CONTAINER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"^(?:create|make|generate|design) (?:a |an |the |my )?(?:new )?(?:slide|slideshow|presentation|deck|folder|album|(?:photo|image|picture) (?:album|folder|gallery|library)|document|doc|note|page|post|event|email|spreadsheet|sheet|table|list|playlist|tab|window|file)\b").unwrap()
+    });
+    wants_create
+        && image_word
+        && !EXISTING.is_match(q)
+        && !CONTAINER.is_match(q)
+        && !crate::controls::image_instructions(q)
 }
 
 /// Rules that settle a lane locally, before any model is asked.
@@ -938,6 +951,7 @@ pub(crate) fn local_route(goal: &str) -> Option<(Lane, bool)> {
     let plain = goal.trim().to_lowercase();
     if ["hi", "hello", "hey", "thanks", "thank you"].contains(&plain.trim_end_matches(['!', '.']))
         || (plain.ends_with('?')
+            && !polite_action(goal)
             && ![
                 "click",
                 "screen",
@@ -963,10 +977,119 @@ pub(crate) fn local_route(goal: &str) -> Option<(Lane, bool)> {
     None
 }
 
-/// Keyword lane used only when Decision 2 is unavailable and no local rule matched.
+/// Requests for words, not for work on the screen: "explain tides",
+/// "tell me a joke", "I had a long day".
+fn conversational(text: &str) -> bool {
+    let text = text.trim().to_lowercase();
+    let text = text.trim_end_matches(['.', '!', '?']).trim();
+    if text.is_empty() || small_talk(text) || plain_question(text) || general_question(text) {
+        return true;
+    }
+    if ["i want to ", "i need to ", "i'd like to ", "i’d like to "]
+        .iter()
+        .any(|want| text.starts_with(want))
+    {
+        return false;
+    }
+    // Help with something in view is work. "Help me decide" is a chat.
+    if text.starts_with("help ") {
+        return !mentions_view(text);
+    }
+    matches!(
+        text.split(|c: char| !c.is_alphanumeric())
+            .next()
+            .unwrap_or_default(),
+        "explain"
+            | "tell"
+            | "describe"
+            | "summarize"
+            | "summarise"
+            | "suggest"
+            | "recommend"
+            | "translate"
+            | "define"
+            | "teach"
+            | "answer"
+            | "calculate"
+            | "convert"
+            | "brainstorm"
+            | "hear"
+            | "see"
+            | "speak"
+            | "talk"
+            | "understand"
+            | "believe"
+            | "think"
+            | "control"
+            | "help"
+            | "i"
+            | "you"
+            | "we"
+            | "he"
+            | "she"
+            | "they"
+            | "it"
+            | "that"
+            | "this"
+            | "my"
+            | "is"
+            | "are"
+            | "am"
+            | "was"
+            | "do"
+            | "does"
+            | "did"
+            | "should"
+            | "has"
+            | "have"
+            | "yes"
+            | "no"
+            | "nope"
+            | "okay"
+            | "ok"
+            | "sorry"
+            | "remember"
+    )
+}
+
+/// "Can you close this tab?" asks for an action even though it ends in a
+/// question mark. "Can you explain tides?" asks for an answer.
+fn polite_action(goal: &str) -> bool {
+    static OPENER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(concat!(
+            r"(?i)^(?:(?:okay|ok|hey|hi|yo|hover|please|so|and|now|yeah|um+|uh+|alright|great|thanks)\b[\s,.!]*)*",
+            r"(?:(?:can|could|would|will) you|(?:would|do) you mind)\b"
+        ))
+        .unwrap()
+    });
+    OPENER.is_match(goal.trim()) && !conversational(crate::utterance::core(goal))
+}
+
+/// Verbs that clearly ask for work in an app. When desktop access is off
+/// these explain what to turn on. Anything vaguer is answered in chat.
+fn explicit_desktop(goal: &str) -> bool {
+    static VERB: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(concat!(
+            r"^(?:type|drag|drop|double[- ]click|right[- ]click|move|press|hit|select|highlight|paste|scroll|click|tap|",
+            r"show|close|switch|mark|read|create|make a new|add|rename|delete|remove|copy|cut|duplicate|resize|zoom|",
+            r"minimi[sz]e|maximi[sz]e|hide|quit|save|print|export|import|download|upload|attach|fill|check|uncheck|",
+            r"toggle|enable|disable|turn|set|choose|pick|sort|filter|play|pause|resume|skip|mute|unmute|buy|order|",
+            r"book|reply|forward|archive|sign|log|pull up|bring up|label|tag|star|flag|pin|refresh|reload|go|take|",
+            r"undo|redo|submit|send|dismiss|accept|open|launch|start|stop|join|message|next|previous)\b"
+        ))
+        .unwrap()
+    });
+    direct_gesture(goal)
+        || looks_like_desktop_nav(goal)
+        || VERB.is_match(&crate::utterance::lead(goal).to_lowercase())
+}
+
+/// Lane used when Decision 2 is unavailable and no local rule matched. A
+/// request is work for the desktop unless it is clearly conversation. The
+/// planner can still answer in words when nothing needs doing.
 pub(crate) fn keyword_route(goal: &str) -> (Lane, bool) {
     let q = crate::utterance::lead(goal).to_lowercase();
-    let lane = if [
+    if [
         "search the web",
         "scrape ",
         "web research",
@@ -977,122 +1100,14 @@ pub(crate) fn keyword_route(goal: &str) -> (Lane, bool) {
     .iter()
     .any(|s| q.contains(s))
     {
-        Lane::FirecrawlResearch
-    } else if ["explain ", "what is ", "why ", "who is ", "what are "]
-        .iter()
-        .any(|s| q.starts_with(s))
-    {
-        Lane::VoiceAnswerOnly
+        (Lane::FirecrawlResearch, false)
     } else if q.starts_with("code ") {
-        Lane::CodingAgentHandoff
-    } else if [
-        "type ",
-        "drag ",
-        "double click",
-        "double-click",
-        "shortcut",
-        "move ",
-        "press ",
-        "select ",
-        "paste ",
-        "scroll ",
-        "click ",
-        "tap ",
-        "show ",
-        "close ",
-        "switch ",
-        "mark ",
-        "read ",
-        "find ",
-        "can you click ",
-        // Imperatives that act on what is in front of the user.
-        "create ",
-        "make a new ",
-        "add ",
-        "new ",
-        "rename ",
-        "delete ",
-        "remove ",
-        "copy ",
-        "cut ",
-        "duplicate ",
-        "resize ",
-        "zoom ",
-        "minimize ",
-        "maximize ",
-        "hide ",
-        "quit ",
-        "save ",
-        "print ",
-        "export ",
-        "import ",
-        "download ",
-        "upload ",
-        "attach ",
-        "fill ",
-        "check ",
-        "uncheck ",
-        "toggle ",
-        "enable ",
-        "disable ",
-        "turn ",
-        "set ",
-        "choose ",
-        "pick ",
-        "sort ",
-        "filter ",
-        "play ",
-        "pause ",
-        "resume ",
-        "skip ",
-        "mute ",
-        "unmute ",
-        "buy ",
-        "order ",
-        "book ",
-        "reply ",
-        "forward ",
-        "archive ",
-        "sign ",
-        "log ",
-        "pull up ",
-        "bring up ",
-        "label ",
-        "tag ",
-        "star ",
-        "flag ",
-        "pin ",
-    ]
-    .iter()
-    .any(|w| q.starts_with(w))
-    {
-        Lane::DesktopReflex
+        (Lane::CodingAgentHandoff, false)
+    } else if conversational(&q) || (q.trim_end().ends_with('?') && !polite_action(goal)) {
+        (Lane::VoiceAnswerOnly, false)
     } else {
-        Lane::VoiceAnswerOnly
-    };
-    (
-        lane,
-        [
-            " then ",
-            " and ",
-            "type ",
-            "drag ",
-            "double click",
-            "shortcut",
-            "open ",
-            "go on ",
-            "go to ",
-            "create ",
-            "write ",
-            "reply ",
-            "fill ",
-            "book ",
-            "buy ",
-            "order ",
-        ]
-        .iter()
-        .any(|v| q.contains(v)),
-    )
+        (Lane::DesktopReflex, true)
+    }
 }
 
 pub struct Network;
@@ -1327,6 +1342,34 @@ impl Brain for Network {
     }
 }
 
+fn changed_during_read(error: &anyhow::Error) -> bool {
+    let text = error.to_string();
+    text.starts_with("Front window changed during capture")
+        || text.starts_with("Window changed during scan")
+        // The private check ran out of time. Nothing was read.
+        || text.starts_with("Couldn’t check whether this browser window is private")
+}
+
+/// No target was found and nothing was sent, so the full planner may look.
+#[derive(Debug)]
+struct NoTarget(&'static str);
+impl std::fmt::Display for NoTarget {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+impl std::error::Error for NoTarget {}
+
+/// The screen changed before anything was sent, so looking again is safe.
+#[derive(Debug)]
+struct Moved(&'static str);
+impl std::fmt::Display for Moved {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+impl std::error::Error for Moved {}
+
 #[derive(Clone, Copy)]
 struct PendingBrowser {
     request: post_tabs::Request,
@@ -1343,8 +1386,64 @@ pub(crate) struct Chat {
     inspected_display: Option<u32>,
     workflows: VecDeque<(String, Workflow)>,
     workflow_ready: bool,
+    /// The last request, so "try again" has something to try.
+    last_goal: Option<String>,
+    /// A request that is waiting for an answer to Hover's question.
+    asked: Option<(String, String)>,
+}
+/// Work the user picked up again, with what they said just now.
+struct Resumed {
+    goal: String,
+    /// Hover's question and the user's answer to it.
+    answer: Option<(String, String)>,
 }
 impl Chat {
+    fn resume(&mut self, said: &str) -> Option<Resumed> {
+        static AGAIN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::Regex::new(r"(?i)^(?:(?:try|do|run) (?:it |that |this )?(?:again|once more|one more time)|retry(?: it| that)?|again|one more time)$").unwrap()
+        });
+        let asked = self.asked.take();
+        let words = crate::utterance::core(said);
+        if AGAIN.is_match(words) {
+            return self
+                .last_goal
+                .clone()
+                .map(|goal| Resumed { goal, answer: None });
+        }
+        let (goal, question) = asked?;
+        // Only a short reply that is not a command of its own is an answer.
+        let route = preview::preview(said, preview::Context::default()).route;
+        // "Never mind" and "thanks" drop the task. Compare the words as typed,
+        // because "no thanks" loses its "thanks" to the politeness rules.
+        let plain = said.trim().trim_end_matches(['.', '!']).to_lowercase();
+        let dropped = small_talk(&plain)
+            || matches!(
+                plain.as_str(),
+                "never mind"
+                    | "nevermind"
+                    | "forget it"
+                    | "forget that"
+                    | "forget about it"
+                    | "nothing"
+                    | "none"
+                    | "none of them"
+                    | "no thanks"
+                    | "no thank you"
+                    | "leave it"
+                    | "don't"
+                    | "don’t"
+            );
+        (!dropped
+            && matches!(route, "lane.model" | "lane.answer")
+            && !said.trim_end().ends_with('?')
+            && !explicit_desktop(said)
+            && words.split_whitespace().count() <= 12)
+            .then(|| Resumed {
+                goal,
+                answer: Some((question, said.to_owned())),
+            })
+    }
+
     pub(crate) fn current_workflow_id(&self) -> Option<&str> {
         self.workflow_ready
             .then(|| self.workflows.back().map(|(id, _)| id.as_str()))
@@ -1490,24 +1589,7 @@ impl Runtime {
         let k = self.secrets();
         // What the chosen execution model still needs, in plain words, or
         // nothing. The bar shows this instead of "Ready" on a fresh install.
-        let needs = match p.vessel {
-            Vessel::Gemini | Vessel::Carbon if !k.present("google") => {
-                "Add a Google API key, or choose another model in Connections"
-            }
-            Vessel::Openai if !k.present("openai") => {
-                "Add an OpenAI API key, or choose another model in Connections"
-            }
-            Vessel::Anthropic if !k.present("anthropic") => {
-                "Add an Anthropic API key, or choose another model in Connections"
-            }
-            Vessel::Codex if providers::executable("codex").is_none() => {
-                "Install the Codex command line tool, or choose another model in Connections"
-            }
-            Vessel::Claude if !p.claude_use_token && providers::executable("claude").is_none() => {
-                "Install Claude Code, or choose another model in Connections"
-            }
-            _ => "",
-        };
+        let needs = crate::connections::needs(&p, &k);
         json!({"prefs":p,"settings_recovery":p.recovery,"executor":p.executor(),"settings_id":signature(&p),"keys":k.status(),"sources":k.sources(),"router_key":k.present("openrouter"),"local_key_tested":k.tested_local_key(&p).is_some(),"mode":*self.mode.lock().unwrap(),"state":self.lock.state(),
                "permissions":self.device.permissions(),"cost":self.store.today().unwrap_or_default(),"claude_token":k.present("claude"),"needs":needs,"appearance":crate::theme::appearance(p.theme)})
     }
@@ -1599,13 +1681,25 @@ impl Runtime {
         self.observe_on(pixels, None).await
     }
     async fn observe_on(&self, pixels: bool, display: Option<u32>) -> Result<Frame> {
-        let dev = self.device.clone();
         let start = Instant::now();
-        let mut f = tokio::task::spawn_blocking(move || match display {
-            Some(id) => dev.observe_display(id, pixels),
-            None => dev.observe(pixels),
-        })
-        .await??;
+        let mut attempt = 0;
+        let mut f = loop {
+            let dev = self.device.clone();
+            let read = tokio::task::spawn_blocking(move || match display {
+                Some(id) => dev.observe_display(id, pixels),
+                None => dev.observe(pixels),
+            })
+            .await?;
+            match read {
+                // A loading page or a resizing window can change halfway
+                // through one read. Reading sends no input, so look again.
+                Err(error) if attempt < 3 && changed_during_read(&error) => {
+                    attempt += 1;
+                    tokio::time::sleep(Duration::from_millis(60 * attempt)).await;
+                }
+                read => break read?,
+            }
+        };
         f.index()?;
         self.check_observation(f, start)
     }
@@ -1884,7 +1978,11 @@ impl Runtime {
         // exists. Observe both stop paths across that gap.
         let mut stops = self.stop_events.subscribe();
         let emergency = self.lock.emergencies();
-        let said = goal.trim();
+        let typed = goal.trim();
+        let resumed = chat
+            .filter(|_| direct.is_none() && origin != Origin::Mcp)
+            .and_then(|chat| chat.lock().unwrap().resume(typed));
+        let said = resumed.as_ref().map_or(typed, |r| r.goal.as_str());
         let trace = Arc::new(crate::trace::Trace::default());
         // When no local rule recognizes the wording, ask the intent
         // classifier what the request is. A confident answer is restated in
@@ -1945,6 +2043,14 @@ impl Runtime {
         } else {
             None
         };
+        // "Run my Daily Digest workflow" repeats the request it was saved from.
+        let named_request = (chat.is_some()
+            && direct.is_none()
+            && origin != Origin::Mcp
+            && workflow_command.is_none())
+        .then(|| workflow::named(request, &self.store.workflows().unwrap_or_default()))
+        .flatten();
+        let request = named_request.as_deref().unwrap_or(request);
         let workflow_control = matches!(
             workflow_command,
             Some(workflow::Command::Save(_) | workflow::Command::List)
@@ -1967,7 +2073,7 @@ impl Runtime {
         let _session = self.session()?;
         let k = self.secrets();
         ensure!(
-            !k.redactor.secret(said),
+            !k.redactor.secret(said) && !k.redactor.secret(typed),
             "Remove sensitive values from the task"
         );
         let selected_workflow = if let Some(workflow::Command::Use { name, .. }) = &workflow_command
@@ -2056,7 +2162,14 @@ impl Runtime {
             let mut recent = self.recent.lock().unwrap();
             ensure!(!recent.contains(&id), "Duplicate request");
             let mut active = self.active.lock().unwrap();
-            ensure!(active.is_none(), "The previous task is still closing");
+            ensure!(
+                active.is_none(),
+                if self.lock.state() == "idle" {
+                    "The previous task is still closing"
+                } else {
+                    "Finish or stop your current task first"
+                }
+            );
             let t = self
                 .lock
                 .begin()
@@ -2086,10 +2199,18 @@ impl Runtime {
                 self.cancel_pending_browser(chat);
             }
         }
+        let mut prior_turns: Vec<Value> = chat
+            .map(|chat| chat.lock().unwrap().turns.iter().cloned().collect())
+            .unwrap_or_default();
+        if let Some((question, answer)) = resumed.as_ref().and_then(|r| r.answer.as_ref()) {
+            prior_turns.push(json!({
+                "kind": "answer_to_question",
+                "request": k.redactor.display(&short(answer, 800)),
+                "reply": k.redactor.display(&short(question, 800)),
+            }));
+        }
         let planning = PlanningContext {
-            prior_turns: chat
-                .map(|chat| chat.lock().unwrap().turns.iter().cloned().collect())
-                .unwrap_or_default(),
+            prior_turns,
             saved_workflow: selected_workflow
                 .as_ref()
                 .map(|saved| saved.planner_hint(&k.redactor)),
@@ -2119,6 +2240,7 @@ impl Runtime {
             workflow_steps: Vec::new(),
             workflow_uncertain: false,
             workflow_parent: None,
+            known_windows: Vec::new(),
         };
         let ctx = Session {
             http: &self.http,
@@ -2191,7 +2313,7 @@ impl Runtime {
                 || screen_question(goal);
             self.event(
                 "request",
-                json!({"req_id":job.id,"goal":k.redactor.display(goal),"desktop":desktop,"widget":widget}),
+                json!({"req_id":job.id,"goal":k.redactor.display(if resumed.is_some() { typed } else { goal }),"desktop":desktop,"widget":widget}),
             );
         }
         let seen = preview::preview(
@@ -2231,7 +2353,7 @@ impl Runtime {
                 }else if let Some(title)=chrome_tab {
                     job.close_chrome_tab(&ctx,title).await
                 }else if let Some(question)=thread_prompt {
-                    tokio::time::timeout(Duration::from_secs(135), job.codex_thread(&ctx,question))
+                    tokio::time::timeout(Duration::from_secs(330), job.codex_thread(&ctx,question))
                         .await.context("Codex timed out. Check the thread before retrying.")?
                 }else if let Some(DirectTool::Research{mode})=direct{
                     self.lock.hands_off(ticket);
@@ -2316,7 +2438,14 @@ impl Runtime {
         if let Some(chat) = chat.filter(|_| !workflow_control) {
             let mut chat = chat.lock().unwrap();
             chat.workflow_ready = false;
+            chat.last_goal = Some(said.to_owned());
             if let Ok(value) = &mut output {
+                // A question about which display has its own follow-up.
+                if value["clarification"] == true && chat.pending_browser.is_none() {
+                    if let Some(question) = value["answer"].as_str() {
+                        chat.asked = Some((said.to_owned(), question.to_owned()));
+                    }
+                }
                 if let Some(saved) = &selected_workflow {
                     value["workflow"] = json!(saved.name);
                 }
@@ -2640,11 +2769,39 @@ impl Run<'_> {
         ensure!(self.engine.lock.live(self.ticket), "This run has stopped");
         Ok(())
     }
+    /// A click on Compose or New opens a window. Remember what was there so a
+    /// new one can be told from a window that was already open.
+    async fn note_windows(&mut self, action: &Action, window: &WindowInfo) {
+        self.known_windows.clear();
+        if !matches!(
+            action.gesture,
+            Gesture::Click | Gesture::Double | Gesture::Shortcut { .. } | Gesture::Enter
+        ) {
+            return;
+        }
+        let dev = self.engine.device.clone();
+        let list = tokio::task::spawn_blocking(move || dev.displays(true)).await;
+        if let Ok(Ok(displays)) = list {
+            let ids = displays.into_iter().flat_map(|d| d.windows).map(|w| w.id);
+            self.known_windows = ids.collect();
+            // A list without the window in use says nothing about new ones.
+            if !self.known_windows.contains(&window.id) {
+                self.known_windows.clear();
+            }
+        }
+    }
+    fn opened_window(&self, before: &WindowInfo, after: &WindowInfo) -> bool {
+        after.pid == before.pid
+            && after.id != before.id
+            && !self.known_windows.is_empty()
+            && !self.known_windows.contains(&after.id)
+    }
     async fn observe_feedback(&mut self, expected: &WindowInfo, pixels: bool) -> Result<Frame> {
         self.ready().await?;
         let after = self.engine.observe(pixels).await?;
         ensure!(
-            after.window.id == expected.id && after.window.pid == expected.pid,
+            (after.window.id == expected.id && after.window.pid == expected.pid)
+                || self.opened_window(expected, &after.window),
             "Input sent. Focus changed, so verification stopped."
         );
         ensure!(
@@ -2718,13 +2875,18 @@ impl Run<'_> {
             check.await
         }
     }
-    async fn review(&self, card: Review) -> Result<Instant> {
+    async fn review(&self, mut card: Review) -> Result<Instant> {
+        // Input can pause the run while a target is being chosen. Wait for
+        // Resume, as every other step does, and start the approval clock then.
+        loop {
+            self.ready().await?;
+            if self.engine.lock.reviewing(self.ticket) {
+                break;
+            }
+        }
         let deadline = Instant::now() + Duration::from_secs(REVIEW_TTL);
         let (tx, rx) = oneshot::channel();
-        ensure!(
-            self.engine.lock.reviewing(self.ticket),
-            "Run paused or stopped"
-        );
+        card.expires = review_expiry();
         *self.engine.pending.lock().unwrap() = Some(Pending {
             card: card.clone(),
             ticket: self.ticket,
@@ -2824,7 +2986,15 @@ impl Run<'_> {
                 engine.device.require_control()?;
                 self.ready().await?;
                 let dev = engine.device.clone();
-                let front = tokio::task::spawn_blocking(move || dev.launch_info(None)).await??;
+                let mut front =
+                    tokio::task::spawn_blocking(move || dev.launch_info(None)).await??;
+                // On Windows the command bar itself has focus. Reading the
+                // window already skips Hover, so take the app from there.
+                if front.pid == 0 && engine.device.supports().platform == "windows" {
+                    let frame = engine.observe(false).await?;
+                    front.pid = frame.window.pid;
+                    front.app = frame.window.app;
+                }
                 let browser_ok = match &shortcut {
                     crate::controls::DirectShortcut::Key {
                         browser_only: true, ..
@@ -2905,6 +3075,7 @@ impl Run<'_> {
                                     "Couldn’t verify the browser window. No input sent."
                                 );
                             }
+                            let scrolled = matches!(action.gesture, Gesture::Scroll { .. });
                             self.check_drive_mode()?;
                             let confirmed = tokio::task::spawn_blocking(move || -> Result<bool> {
                                 dev.focus(&win)?;
@@ -2924,7 +3095,9 @@ impl Run<'_> {
                             })
                             .await??;
                             if !confirmed {
-                                let msg = if new_tab {
+                                let msg = if scrolled {
+                                    done
+                                } else if new_tab {
                                     "Sent the new-tab shortcut once. I couldn’t confirm exactly one new tab in the original window. Check the tab bar before trying again."
                                 } else {
                                     "Sent the shortcut once. Check the active window to confirm the result."
@@ -3061,13 +3234,13 @@ impl Run<'_> {
             let receipt = self.launch(c, nav, None, 0., true).await?.value;
             return Ok(receipt);
         }
-        let bound_button = named_button(goal);
         let read_initial_view = ordered.is_none()
             && self.origin != Origin::Mcp
             && self.mode != Mode::Background
             && c.p.screen
             && needs_initial_screen(goal, &self.planning);
-        let initial_view = if read_initial_view {
+        let mut chosen_display = false;
+        let mut initial_view = if read_initial_view {
             engine.event(
                 "desktop",
                 json!({"req_id":self.id,"mode":self.mode,"activity":"Reading the active window"}),
@@ -3083,17 +3256,49 @@ impl Run<'_> {
             .await?
             .map(|display| display.id);
             let pixels = c.p.pixels || c.p.thumbnails;
+            chosen_display = preferred.is_some();
             let view = match engine.observe_on(pixels, preferred).await {
                 Err(_) if preferred.is_some() => engine.observe(pixels).await,
                 result => result,
             };
             match view {
+                // "What time is it in Tokyo?" does not need the screen, so a
+                // protected window in front must not stop the answer.
+                Ok(frame)
+                    if plain_question(goal)
+                        && !mentions_view(&goal.to_lowercase())
+                        && (frame.restricted
+                            || guard::private_window(&frame.window)
+                            || guard::injection_region(&frame).is_some()) =>
+                {
+                    None
+                }
                 Ok(frame) => Some(self.check_agent_frame(frame)?),
                 Err(_) => None,
             }
         } else {
             None
         };
+        // "Click the sign up button" often names a link, or a label such as
+        // "Play (k)". The strict rule only binds an exact button. Several
+        // exact matches still stop and ask for the row.
+        let bound_button = named_button(goal).filter(|step| {
+            initial_view.as_ref().is_none_or(|frame| {
+                let label = step.goal.trim_start_matches("Click ").to_lowercase();
+                let mut same = frame
+                    .targets
+                    .iter()
+                    .filter(|t| t.label.trim().to_lowercase() == label);
+                match (same.next(), same.next()) {
+                    (None, _) => false,
+                    (Some(only), None) => {
+                        !only.role.eq_ignore_ascii_case("link")
+                            && !only.role.eq_ignore_ascii_case("AXLink")
+                    }
+                    _ => true,
+                }
+            })
+        });
         let (lane, needs) = if ordered.is_some() || bound_button.is_some() {
             (Lane::DesktopReflex, false)
         } else if let Some(frame) = initial_view.as_ref() {
@@ -3104,8 +3309,31 @@ impl Run<'_> {
         } else {
             engine.brain.route(c, goal, &self.planning).await?
         };
+        // Without desktop access a loose guess is better answered in words
+        // than refused. A clear desktop request still says what to turn on.
+        let lane = if lane == Lane::DesktopReflex
+            && ordered.is_none()
+            && bound_button.is_none()
+            && self.origin != Origin::Mcp
+            && (self.mode == Mode::Background || !c.p.screen)
+            && !explicit_desktop(goal)
+        {
+            Lane::VoiceAnswerOnly
+        } else {
+            lane
+        };
         if lane != Lane::DesktopReflex {
             engine.lock.hands_off(self.ticket);
+        } else if chosen_display {
+            // Questions use the display Hover is on. Input can only go to the
+            // window in front, which may be on another display.
+            let dev = engine.device.clone();
+            let front = tokio::task::spawn_blocking(move || dev.observe_front_window()).await?;
+            if let (Some(front), Some(view)) = (front, initial_view.as_ref()) {
+                if front != (view.window.pid, view.window.id) {
+                    initial_view = None;
+                }
+            }
         }
         self.ready().await?;
         if self.origin == Origin::Mcp {
@@ -3148,8 +3376,26 @@ impl Run<'_> {
                     "Incomplete or oversized plan"
                 );
                 engine.event("plan",json!({"req_id":self.id,"steps":steps.iter().map(|s|c.k.redactor.display(&s.goal)).collect::<Vec<_>>()}));
-                self.desktop(c, DesktopPlan::Steps(&steps), initial_view)
+                match self
+                    .desktop(c, DesktopPlan::Steps(&steps), initial_view)
                     .await
+                {
+                    // One gesture on one visible control was not enough.
+                    // Nothing was sent, so let the planner work it out.
+                    Err(error) if steps.len() == 1 && error.is::<NoTarget>() => {
+                        self.log(
+                            "observed",
+                            "Working out the steps",
+                            "No single control matched. Nothing was sent.",
+                            None,
+                            None,
+                            None,
+                        )?;
+                        self.via = c.p.executor();
+                        self.agent_loop(c, goal, None).await
+                    }
+                    result => result,
+                }
             }
             Lane::DirectToolWorkspace => {
                 let lower = goal.to_lowercase();
@@ -3276,10 +3522,11 @@ impl Run<'_> {
                 "Remove private values from this step"
             );
             let mut tries = 0;
+            let mut relooks = 0;
             loop {
                 tries += 1;
                 ensure!(
-                    tries <= 4,
+                    tries <= 8,
                     "The window is still loading. Try again once it settles."
                 );
                 self.ready().await?;
@@ -3353,10 +3600,9 @@ impl Run<'_> {
                     *reason = format!("Paired phone · {reason}");
                 }
                 if verdict == Verdict::Escalate {
-                    ensure!(
-                        pick.model != "planner" && pick.model != decision::FALLBACK_MODEL,
-                        "The model could not identify one safe target"
-                    );
+                    if pick.model == "planner" || pick.model == decision::FALLBACK_MODEL {
+                        return Err(NoTarget("The model could not identify one safe target").into());
+                    }
                     self.log(
                         "escalated",
                         "Checking one ambiguous screen",
@@ -3409,9 +3655,11 @@ impl Run<'_> {
                         )?;
                         bail!("{why}")
                     }
-                    Verdict::Escalate => bail!("Target is still ambiguous. No action taken."),
+                    Verdict::Escalate => {
+                        return Err(NoTarget("Target is still ambiguous. No action taken.").into())
+                    }
                     Verdict::Wait => {
-                        tokio::time::sleep(Duration::from_millis(240)).await;
+                        tokio::time::sleep(Duration::from_millis(240 * tries)).await;
                         continue;
                     }
                     Verdict::Complete => {
@@ -3481,9 +3729,24 @@ impl Run<'_> {
                 } else {
                     None
                 };
+                self.note_windows(&action, &raw).await;
                 let started = Instant::now();
-                let latest = self
+                let ready = self
                     .before_input(&raw, &action, deadline, |latest| {
+                        // Nothing was reviewed and nothing was sent, so read
+                        // the window again and choose again. An approved or
+                        // risky action still stops.
+                        if verdict == Verdict::Allow
+                            && original != latest.identity()
+                            && content != latest.content_identity()
+                            && !guard::danger(&action.target.label)
+                            && !guard::danger(&s.goal)
+                            && !latest.restricted
+                            && !guard::private_frame(latest)
+                            && guard::injection_region(latest).is_none()
+                        {
+                            return Err(Moved("Screen changed. Discarded the action.").into());
+                        }
                         ensure!(
                             (original == latest.identity()
                                 || (verdict == Verdict::Allow
@@ -3504,7 +3767,23 @@ impl Run<'_> {
                         }
                         Ok(())
                     })
-                    .await?;
+                    .await;
+                let latest = match ready {
+                    Err(error) if relooks < 3 && error.is::<Moved>() => {
+                        relooks += 1;
+                        tries -= 1;
+                        self.log(
+                            "observed",
+                            "The window changed first",
+                            "Looking again. Nothing was sent.",
+                            None,
+                            None,
+                            None,
+                        )?;
+                        continue;
+                    }
+                    ready => ready?,
+                };
                 f.clocks.safety += elapsed(started);
                 let dev = engine.device.clone();
                 let lock = engine.lock.clone();
@@ -3651,6 +3930,9 @@ impl Run<'_> {
                         .iter()
                         .all(|t| !t.label.eq_ignore_ascii_case(&action.target.label));
                 previous = Some(title);
+                if self.opened_window(&latest.window, &after.window) {
+                    owner = Some((after.window.id, after.window.pid));
+                }
                 cached = Some(after);
                 break;
             }
@@ -3761,6 +4043,116 @@ mod asset_tests {
         }
         assert!(agent::first_app("Switch to Notes then type the title of this page").is_none());
     }
+    #[test]
+    fn ordinary_requests_reach_the_desktop_without_decision_2() {
+        let lane = |goal: &str| local_route(goal).unwrap_or_else(|| keyword_route(goal)).0;
+        for goal in [
+            "Can you close this tab?",
+            "Would you mind closing this tab?",
+            "can you pause the video?",
+            "Could you archive this email?",
+            "can you turn on captions?",
+            "Can you check my email?",
+            "can you refresh the page?",
+            "take me to youtube",
+            "search for cats",
+            "hit send",
+            "undo that",
+            "submit the form",
+            "dismiss this",
+            "accept the cookies",
+            "take a screenshot",
+            "make this window full screen",
+            "next tab",
+            "message Sarah on Slack",
+            "join my next meeting",
+            "stop the music",
+            "next song",
+            "help me fill out this form",
+            "I want to change my wallpaper",
+            "close this tab",
+            "select all",
+        ] {
+            assert_eq!(lane(goal), Lane::DesktopReflex, "{goal}");
+        }
+        for goal in [
+            "Can you explain tides?",
+            "Could you tell me a joke?",
+            "can you hear me?",
+            "can you help me decide on a name?",
+            "tell me a joke",
+            "I had a long day",
+            "that was funny",
+            "remember when everyone burned CDs for road trips",
+            "thanks",
+            "yes",
+            "Why is the sky blue?",
+            "is it going to rain?",
+            "translate good morning to French",
+            "Write a haiku about autumn",
+        ] {
+            assert_eq!(lane(goal), Lane::VoiceAnswerOnly, "{goal}");
+        }
+        // Everything that is not one plain click needs the planner.
+        for goal in ["close this tab", "select all", "copy this", "quit Spotify"] {
+            assert!(keyword_route(goal).1, "{goal}");
+        }
+        assert!(!explicit_desktop("banana bread recipe"));
+        assert!(explicit_desktop("Can you close this tab?"));
+    }
+
+    #[test]
+    fn a_picture_inside_something_else_is_not_an_image_request() {
+        for goal in [
+            "Create a new slide with a picture of a dog",
+            "Make a photo album",
+            "Create a document with an image at the top",
+        ] {
+            assert!(!looks_like_image_request(goal), "{goal}");
+        }
+        for goal in [
+            "Create a picture of a dog",
+            "Make a poster for the bake sale",
+        ] {
+            assert!(looks_like_image_request(goal), "{goal}");
+        }
+    }
+
+    #[test]
+    fn try_again_and_short_answers_pick_up_the_last_request() {
+        let mut chat = Chat::default();
+        assert!(chat.resume("try again").is_none());
+        chat.last_goal = Some("Open the report".into());
+        assert_eq!(
+            chat.resume("Try that again please").unwrap().goal,
+            "Open the report"
+        );
+        assert!(chat.resume("try again later when I ask").is_none());
+        let ask = |chat: &mut Chat| {
+            chat.asked = Some(("Open the report".into(), "Which report?".into()));
+        };
+        ask(&mut chat);
+        let resumed = chat.resume("the second one").unwrap();
+        assert_eq!(resumed.goal, "Open the report");
+        assert_eq!(resumed.answer.unwrap().1, "the second one");
+        // The question is answered once. A new command is never an answer.
+        assert!(chat.resume("the second one").is_none());
+        for command in [
+            "open Notes",
+            "close this tab",
+            "stop",
+            "mute",
+            "what is that?",
+            "never mind",
+            "Forget it.",
+            "no thanks",
+            "thanks",
+        ] {
+            ask(&mut chat);
+            assert!(chat.resume(command).is_none(), "{command}");
+        }
+    }
+
     #[test]
     fn context_is_bounded_and_questions_do_not_trigger_actions() {
         let mut chat = Chat::default();
@@ -3985,6 +4377,9 @@ mod understanding_tests {
         let seen = understand("desktop_action", 0.9, true, "rename this file to draft");
         assert_eq!(seen.canonical, None);
         assert_eq!(seen.lane, Some((Lane::DesktopReflex, true)));
+        // A weak guess that this is only talk leaves the choice open.
+        let weak = understand("conversation", 0.4, false, "close it");
+        assert_eq!((weak.canonical, weak.lane), (None, None));
         let unsure = understand("mute_sound", 0.3, false, "hmm");
         assert_eq!((unsure.canonical, unsure.lane), (None, None));
     }

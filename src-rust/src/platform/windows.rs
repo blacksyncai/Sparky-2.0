@@ -1,7 +1,9 @@
+mod rules;
+
 use super::*;
 use crate::guard::{private_frame, private_window};
 use ::windows::{
-    core::{Interface, PWSTR},
+    core::{w, Interface, PCWSTR, PWSTR},
     Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap},
     Media::Ocr::OcrEngine,
     Storage::Streams::DataWriter,
@@ -29,6 +31,11 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+
+/// How long Windows may take to move focus from one window to another.
+const FOCUS_SETTLE: Duration = Duration::from_millis(500);
+/// How many controls and pieces of text one scan reads.
+const MAX_ELEMENTS: usize = 2000;
 
 static LOCK: OnceLock<Arc<Interlock>> = OnceLock::new();
 static RUNNING: AtomicBool = AtomicBool::new(false);
@@ -93,57 +100,100 @@ unsafe fn pid(w: HWND) -> u32 {
     GetWindowThreadProcessId(w, Some(&mut p));
     p
 }
-unsafe fn owner(w: HWND) -> String {
+unsafe fn process_name(id: u32) -> Option<String> {
     let mut buf = [0u16; 2048];
     let mut len = buf.len() as u32;
-    if let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid(w)) {
-        let ok =
-            QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len);
-        let _ = CloseHandle(h);
-        if ok.is_ok() {
-            return String::from_utf16_lossy(&buf[..len as usize])
-                .rsplit('\\')
-                .next()
-                .unwrap_or("Application")
-                .to_owned();
-        }
-    }
+    let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, id).ok()?;
+    let ok = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len);
+    let _ = CloseHandle(h);
+    ok.ok()?;
+    let path = String::from_utf16_lossy(&buf[..len as usize]);
+    Some(path.rsplit('\\').next().unwrap_or("Application").to_owned())
+}
+unsafe fn class_name(w: HWND) -> String {
+    let mut buf = [0u16; 256];
     let len = GetClassNameW(w, &mut buf);
     String::from_utf16_lossy(&buf[..len as usize])
 }
+unsafe fn owner(w: HWND) -> String {
+    let id = pid(w);
+    let Some(name) = process_name(id) else {
+        return class_name(w);
+    };
+    if rules::hosts_store_apps(&name) {
+        // The app itself is a child window that belongs to its own process.
+        let app = FindWindowExW(Some(w), None, w!("Windows.UI.Core.CoreWindow"), None)
+            .ok()
+            .map(|child| pid(child))
+            .filter(|child| *child != 0 && *child != id)
+            .and_then(|child| process_name(child));
+        return app.unwrap_or(name);
+    }
+    name
+}
 unsafe fn foreground() -> Result<WindowInfo> {
+    front_window(None)
+}
+/// The window in use, or the one behind Hover while Hover has focus.
+/// `expected` still counts when it is always on top, unless an ordinary
+/// window is above it.
+unsafe fn front_window(expected: Option<HWND>) -> Result<WindowInfo> {
     let mut w = GetForegroundWindow();
-    for _ in 0..128 {
+    let mut spare = None;
+    for step in 0..512 {
         let id = pid(w);
-        if id != 0
-            && id != GetCurrentProcessId()
-            && IsWindowVisible(w).as_bool()
-            && !IsIconic(w).as_bool()
-        {
-            if let Some(r) =
-                frame_rect(w).filter(|r| r.right - r.left > 96 && r.bottom - r.top > 60)
-            {
-                let mut buf = [0; 1024];
-                let count = GetWindowTextW(w, &mut buf);
-                return Ok(WindowInfo {
-                    id: w.0 as u64,
-                    pid: id,
-                    title: String::from_utf16_lossy(&buf[..count as usize]),
-                    app: owner(w),
-                    bounds: rect(r),
-                });
+        if id != 0 && id != GetCurrentProcessId() && IsWindowVisible(w).as_bool() {
+            if let Some(r) = frame_rect(w).map(rect) {
+                let style = GetWindowLongW(w, GWL_EXSTYLE) as u32;
+                let choice = rules::choose(
+                    &rules::Surface {
+                        own: false,
+                        visible: true,
+                        minimized: IsIconic(w).as_bool(),
+                        cloaked: cloaked(w),
+                        click_through: click_through(w),
+                        helper: style & (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0) != 0,
+                        topmost: style & WS_EX_TOPMOST.0 != 0,
+                        class: &class_name(w),
+                        width: r.w,
+                        height: r.h,
+                    },
+                    step == 0 || expected == Some(w),
+                );
+                let info = || {
+                    let mut buf = [0; 1024];
+                    let count = GetWindowTextW(w, &mut buf);
+                    WindowInfo {
+                        id: w.0 as u64,
+                        pid: id,
+                        title: String::from_utf16_lossy(&buf[..count as usize]),
+                        app: owner(w),
+                        bounds: r,
+                    }
+                };
+                match choice {
+                    rules::Choice::Take => return Ok(info()),
+                    rules::Choice::Spare if spare.is_none() => spare = Some(info()),
+                    _ => {}
+                }
             }
         }
-        w = GetWindow(w, GW_HWNDNEXT)?;
+        let Ok(next) = GetWindow(w, GW_HWNDNEXT) else {
+            break;
+        };
+        w = next;
     }
-    bail!("Choose an application window")
+    spare.context("Choose an application window")
 }
 struct Apartment {
     owned: bool,
 }
 impl Apartment {
     unsafe fn open() -> Result<Self> {
-        let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
+        Self::enter(COINIT_MULTITHREADED)
+    }
+    unsafe fn enter(kind: COINIT) -> Result<Self> {
+        let hr = CoInitializeEx(None, kind);
         if hr.is_ok() {
             Ok(Self { owned: true })
         } else if hr == ::windows::Win32::Foundation::RPC_E_CHANGED_MODE {
@@ -229,30 +279,95 @@ unsafe fn browser_document(win: &WindowInfo) -> Result<String> {
 }
 
 unsafe fn scan(win: &WindowInfo) -> Result<Frame> {
+    rules::reread(
+        |e: &anyhow::Error| {
+            e.downcast_ref::<::windows::core::Error>()
+                .is_some_and(|e| e.code().0 as u32 == UIA_E_ELEMENTNOTAVAILABLE)
+        },
+        || scan_once(win),
+    )
+}
+/// Chromium has not published the page in this window yet.
+unsafe fn page_pending(f: &Frame) -> bool {
+    let controls = f.targets.iter().map(|t| t.rect);
+    let text = f.spans.iter().map(|s| s.rect);
+    !f.restricted
+        && rules::page_pending(
+            &class_name(hwnd(&f.window)),
+            f.document,
+            controls.chain(text).filter(|r| Some(*r) != f.document),
+        )
+}
+/// Whether this is the first look at a process, which is the only time worth
+/// waiting for its page.
+fn first_look(id: u32) -> bool {
+    static SEEN: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    let new = !seen.contains(&id);
+    if new {
+        seen.push(id);
+    }
+    new
+}
+unsafe fn scan_once(win: &WindowInfo) -> Result<Frame> {
     let _init = Apartment::open()?;
     let now = Instant::now();
     let api: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
     let root = api.ElementFromHandle(hwnd(win))?;
-    let elements = root.FindAll(TreeScope_Descendants, &api.CreateTrueCondition()?)?;
+    // Read every property in one request. A separate call for each control is
+    // slow, and fails for a control that disappears in between.
+    let cache = api.CreateCacheRequest()?;
+    for property in [
+        UIA_IsPasswordPropertyId,
+        UIA_ControlTypePropertyId,
+        UIA_NamePropertyId,
+        UIA_BoundingRectanglePropertyId,
+        UIA_IsEnabledPropertyId,
+        UIA_IsOffscreenPropertyId,
+    ] {
+        cache.AddProperty(property)?;
+    }
+    let elements =
+        root.FindAllBuildCache(TreeScope_Descendants, &api.CreateTrueCondition()?, &cache)?;
     let mut f = Frame {
         window: win.clone(),
         source: "UI Automation".into(),
         ..Default::default()
     };
-    let n = elements.Length()?;
-    for i in 0..n.min(2000) {
+    // Every control is checked for a password, including those past the limit
+    // and those scrolled out of view.
+    let mut found = Vec::new();
+    let mut offscreen = Vec::new();
+    for i in 0..elements.Length()? {
         let Ok(e) = elements.GetElement(i) else {
             f.restricted = true;
             continue;
         };
-        if e.CurrentIsPassword().ok().is_none_or(|b| b.as_bool()) {
+        if e.CachedIsPassword().ok().is_none_or(|b| b.as_bool()) {
             f.restricted = true;
             continue;
         }
-        let kind = e.CurrentControlType().unwrap_or_default();
+        offscreen.push(e.CachedIsOffscreen().is_ok_and(|b| b.as_bool()));
+        found.push(e);
+    }
+    let (order, partial) = rules::reading_order(&offscreen, MAX_ELEMENTS);
+    for (position, i) in order.into_iter().enumerate() {
+        let e = &found[i];
+        if position >= MAX_ELEMENTS {
+            // Too much to describe, but planted instructions still count.
+            let name = e.CachedName().unwrap_or_default().to_string();
+            if crate::guard::injected(&name) {
+                f.spans.push(Span {
+                    text: short(&name, 1600),
+                    rect: rect(e.CachedBoundingRectangle().unwrap_or_default()),
+                });
+            }
+            continue;
+        }
+        let kind = e.CachedControlType().unwrap_or_default();
         let edit = kind == UIA_EditControlTypeId || kind == UIA_ComboBoxControlTypeId;
-        let name = e.CurrentName().unwrap_or_default().to_string();
-        let b = rect(e.CurrentBoundingRectangle().unwrap_or_default());
+        let name = e.CachedName().unwrap_or_default().to_string();
+        let b = rect(e.CachedBoundingRectangle().unwrap_or_default());
         if f.document.is_none()
             && kind == UIA_DocumentControlTypeId
             && b.valid()
@@ -286,8 +401,8 @@ unsafe fn scan(win: &WindowInfo) -> Result<Frame> {
         if interactive
             && b.valid()
             && win.bounds.contains(b.center())
-            && e.CurrentIsEnabled().is_ok_and(|b| b.as_bool())
-            && !e.CurrentIsOffscreen().is_ok_and(|b| b.as_bool())
+            && e.CachedIsEnabled().is_ok_and(|b| b.as_bool())
+            && !offscreen[i]
         {
             let role = if edit {
                 "textbox"
@@ -314,7 +429,7 @@ unsafe fn scan(win: &WindowInfo) -> Result<Frame> {
             });
         }
     }
-    if n > 2000 {
+    if partial {
         f.source.push_str(" (partial)")
     }
     f.clocks.ax_scan = elapsed(now);
@@ -426,6 +541,22 @@ unsafe fn picture(win: &WindowInfo) -> Result<(Vec<u8>, i32, i32)> {
 }
 fn ocr(f: &mut Frame, bytes: &[u8], w: i32, h: i32) -> Result<()> {
     let _com = unsafe { Apartment::open()? };
+    // The reader refuses a picture larger than its own limit.
+    let scale = rules::shrink(w as u32, h as u32, OcrEngine::MaxImageDimension()?);
+    let small;
+    let (bytes, w, h) = if scale < 1. {
+        let full = image::RgbaImage::from_raw(w as u32, h as u32, bytes.to_vec())
+            .context("Invalid texture")?;
+        let (sw, sh) = (
+            ((w as f64 * scale) as u32).max(1),
+            ((h as f64 * scale) as u32).max(1),
+        );
+        // The filter treats every channel alike, so BGRA stays BGRA.
+        small = image::imageops::resize(&full, sw, sh, image::imageops::FilterType::Triangle);
+        (small.as_raw().as_slice(), sw as i32, sh as i32)
+    } else {
+        (bytes, w, h)
+    };
     let writer = DataWriter::new()?;
     writer.WriteBytes(bytes)?;
     let bitmap = SoftwareBitmap::CreateCopyFromBuffer(
@@ -447,10 +578,10 @@ fn ocr(f: &mut Frame, bytes: &[u8], w: i32, h: i32) -> Result<()> {
             bottom = bottom.max((r.Y + r.Height) as f64);
         }
         let rect = Rect {
-            x: f.window.bounds.x + x,
-            y: f.window.bounds.y + y,
-            w: right - x,
-            h: bottom - y,
+            x: f.window.bounds.x + x / scale,
+            y: f.window.bounds.y + y / scale,
+            w: (right - x) / scale,
+            h: (bottom - y) / scale,
         };
         add_word(
             f,
@@ -503,7 +634,14 @@ unsafe extern "system" fn keyboard(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
 unsafe extern "system" fn pointer(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     if code >= 0 && (*(l.0 as *const MSLLHOOKSTRUCT)).dwExtraInfo != TAG {
         if let Some(k) = LOCK.get() {
-            k.event(false);
+            // The cursor has not moved yet when the hook runs.
+            let at = (*(l.0 as *const MSLLHOOKSTRUCT)).pt;
+            let mut from = POINT::default();
+            if w.0 as u32 == WM_MOUSEMOVE && GetCursorPos(&mut from).is_ok() {
+                k.pointer((at.x - from.x) as f64, (at.y - from.y) as f64);
+            } else {
+                k.event(false);
+            }
         }
     }
     CallNextHookEx(None, code, w, l)
@@ -533,6 +671,38 @@ unsafe fn listen() -> Result<()> {
     Ok(())
 }
 
+/// Menus and drop-down lists are windows of their own, owned by the window
+/// they belong to. One may take the click only when the control under the
+/// pointer is the chosen one, so a dialog over the target still blocks it.
+unsafe fn in_own_popup(
+    w: &WindowInfo,
+    top: HWND,
+    point: POINT,
+    label: &str,
+    r: Rect,
+) -> Result<bool> {
+    if GetAncestor(top, GA_ROOTOWNER) != hwnd(w) || pid(top) != w.pid {
+        return Ok(false);
+    }
+    let _com = Apartment::open()?;
+    let api: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
+    let walker = api.ControlViewWalker()?;
+    // The pointer is often over text or an icon inside the control.
+    let mut e = api.ElementFromPoint(point)?;
+    for _ in 0..4 {
+        let name = e.CurrentName()?.to_string();
+        if rules::same_control(
+            label,
+            r,
+            &short(&name, 420),
+            rect(e.CurrentBoundingRectangle()?),
+        ) {
+            return Ok(true);
+        }
+        e = walker.GetParentElement(&e)?;
+    }
+    Ok(false)
+}
 fn send(inputs: &[INPUT]) -> Result<()> {
     ensure!(
         unsafe { SendInput(inputs, size_of::<INPUT>() as i32) } == inputs.len() as u32,
@@ -599,8 +769,40 @@ fn valid_http_url(url: &str) -> Result<()> {
     );
     Ok(())
 }
-fn launch(name: &str, arg: Option<&str>) -> Result<()> {
-    use ::windows::{core::PCWSTR, Win32::UI::Shell::ShellExecuteW};
+/// `SHELLEXECUTEINFOW` as 64-bit Windows lays it out. The `windows` crate
+/// offers it only with its registry feature, which nothing else here needs.
+#[repr(C)]
+struct ShellExecuteInfo {
+    size: u32,
+    mask: u32,
+    hwnd: HWND,
+    verb: PCWSTR,
+    file: PCWSTR,
+    parameters: PCWSTR,
+    directory: PCWSTR,
+    show: i32,
+    instance: HINSTANCE,
+    id_list: *mut std::ffi::c_void,
+    class: PCWSTR,
+    class_key: *mut std::ffi::c_void,
+    hot_key: u32,
+    icon: *mut std::ffi::c_void,
+    process: *mut std::ffi::c_void,
+}
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(size_of::<ShellExecuteInfo>() == 112);
+::windows::core::link!("shell32.dll" "system" fn ShellExecuteExW(info: *mut ShellExecuteInfo) -> ::windows::core::BOOL);
+
+const OPEN_FAILED: &str =
+    "Windows could not open that destination. Check the selected application.";
+
+/// Opens a file, program or address. `Ok(false)` means Windows has nothing by
+/// that name, so nothing was started.
+fn launch(name: &str, arg: Option<&str>) -> Result<bool> {
+    use ::windows::Win32::{
+        Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND},
+        UI::Shell::{SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC},
+    };
     ensure!(
         !name.contains('\0') && !name.chars().any(|c| c.is_control()),
         "Invalid destination"
@@ -621,29 +823,53 @@ fn launch(name: &str, arg: Option<&str>) -> Result<()> {
         }
         None => None,
     };
-    let result = unsafe {
-        ShellExecuteW(
-            None,
-            PCWSTR::null(),
-            PCWSTR(file.as_ptr()),
-            params
-                .as_ref()
-                .map_or(PCWSTR::null(), |s| PCWSTR(s.as_ptr())),
-            PCWSTR::null(),
-            SW_SHOWNORMAL,
-        )
+    let _com = unsafe { Apartment::enter(COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE)? };
+    let mut info = ShellExecuteInfo {
+        size: size_of::<ShellExecuteInfo>() as u32,
+        // Without NO_UI, Windows shows its own error box and waits for it.
+        mask: SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC,
+        hwnd: HWND::default(),
+        verb: PCWSTR::null(),
+        file: PCWSTR(file.as_ptr()),
+        parameters: params
+            .as_ref()
+            .map_or(PCWSTR::null(), |s| PCWSTR(s.as_ptr())),
+        directory: PCWSTR::null(),
+        show: SW_SHOWNORMAL.0,
+        instance: HINSTANCE::default(),
+        id_list: std::ptr::null_mut(),
+        class: PCWSTR::null(),
+        class_key: std::ptr::null_mut(),
+        hot_key: 0,
+        icon: std::ptr::null_mut(),
+        process: std::ptr::null_mut(),
     };
-    ensure!(
-        (result.0 as isize) > 32,
-        "Windows could not open that destination. Check the selected application."
-    );
-    Ok(())
+    match unsafe { ShellExecuteExW(&mut info) }.ok() {
+        Ok(()) => Ok(true),
+        Err(e)
+            if [ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND]
+                .iter()
+                .any(|missing| e.code() == missing.to_hresult()) =>
+        {
+            Ok(false)
+        }
+        Err(_) => bail!(OPEN_FAILED),
+    }
+}
+fn start_menus() -> Vec<std::path::PathBuf> {
+    ["APPDATA", "ProgramData"]
+        .iter()
+        .filter_map(std::env::var_os)
+        .map(|root| std::path::Path::new(&root).join(r"Microsoft\Windows\Start Menu\Programs"))
+        .collect()
 }
 impl DesktopDriver for Native {
     fn permissions(&self) -> Permissions {
+        // Windows has no switch for these. Asking for the window in front
+        // would report them off for a moment on every change of window.
         Permissions {
-            capture: unsafe { !GetForegroundWindow().is_invalid() },
-            accessibility: unsafe { !GetForegroundWindow().is_invalid() },
+            capture: true,
+            accessibility: true,
             monitor: RUNNING.load(Ordering::Acquire),
             monitor_allowed: true,
             microphone: false,
@@ -692,6 +918,16 @@ impl DesktopDriver for Native {
         // Never fall back to pixels when UI Automation could not check
         // for password fields. Partial trees can still supply known labels.
         let mut f = unsafe { scan(&win) }.context("Windows could not inspect this window")?;
+        if unsafe { page_pending(&f) } && first_look(win.pid) {
+            rules::poll(
+                Duration::from_millis(700),
+                Duration::from_millis(100),
+                || {
+                    f = unsafe { scan(&win) }.ok()?;
+                    (!unsafe { page_pending(&f) }).then_some(())
+                },
+            );
+        }
         ensure!(!private_frame(&f), "Incognito or private window excluded");
         let weak = needs_ocr(&f);
         if !f.restricted && !f.source.contains("(partial)") && (pixels || weak) {
@@ -700,7 +936,9 @@ impl DesktopDriver for Native {
                 Ok((bytes, w, h)) => {
                     let encoded = jpeg(&bytes, w, h)?;
                     if weak {
-                        let _ = ocr(&mut f, &bytes, w, h);
+                        if ocr(&mut f, &bytes, w, h).is_err() {
+                            f.source.push_str(" (OCR unavailable)");
+                        }
                         f.observe_visual(&encoded);
                     }
                     if pixels {
@@ -722,23 +960,43 @@ impl DesktopDriver for Native {
         Ok(f)
     }
     fn focus(&self, w: &WindowInfo) -> Result<()> {
-        ensure!(same_window(&unsafe { foreground()? }, w), "Window changed");
-        if unsafe { GetForegroundWindow() } != hwnd(w) {
+        let target = hwnd(w);
+        let step = Duration::from_millis(15);
+        // No window has focus for a moment while Windows changes from one to
+        // another, such as when Hover's own review card closes.
+        rules::poll(FOCUS_SETTLE, step, || {
+            (!unsafe { GetForegroundWindow() }.is_invalid()).then_some(())
+        });
+        ensure!(
+            same_window(&unsafe { front_window(Some(target))? }, w),
+            "Window changed"
+        );
+        if unsafe { GetForegroundWindow() } != target {
             ensure!(
-                unsafe { SetForegroundWindow(hwnd(w)) }.as_bool(),
+                unsafe { SetForegroundWindow(target) }.as_bool(),
                 "Return to the selected window"
-            )
+            );
+            // Windows answers before the change is finished.
+            let settled = rules::poll(FOCUS_SETTLE, step, || {
+                (unsafe { GetForegroundWindow() } == target).then_some(())
+            });
+            ensure!(settled.is_some(), "Return to the selected window");
         }
         Ok(())
     }
     fn open_url(&self, url: &str) -> Result<()> {
         valid_http_url(url)?;
-        launch(url, None)
+        ensure!(launch(url, None)?, OPEN_FAILED);
+        Ok(())
     }
     fn open_url_in(&self, url: &str, browser: Option<&str>) -> Result<()> {
         valid_http_url(url)?;
         if let Some(browser) = browser {
-            launch(&windows_executable(browser)?, Some(url))
+            ensure!(
+                launch(&windows_executable(browser)?, Some(url))?,
+                OPEN_FAILED
+            );
+            Ok(())
         } else {
             self.open_url(url)
         }
@@ -782,7 +1040,21 @@ impl DesktopDriver for Native {
         })
     }
     fn open_app(&self, app: &str) -> Result<()> {
-        launch(&windows_executable(app)?, None)
+        let exe = windows_executable(app)?;
+        for name in rules::programs(&exe) {
+            if launch(name, None)? {
+                return Ok(());
+            }
+        }
+        // Only a name Windows does not know gets this far. Many apps installed
+        // for one user are known only by their Start menu shortcut.
+        let link = rules::shortcut(&start_menus(), &exe);
+        let link = link.as_deref().and_then(std::path::Path::to_str);
+        ensure!(
+            link.map_or(Ok(false), |link| launch(link, None))?,
+            "Windows could not find that app. Open it yourself, then ask again."
+        );
+        Ok(())
     }
     fn dispatch(&self, w: &WindowInfo, a: &Action, l: &Interlock, t: u64) -> Result<()> {
         match &a.gesture {
@@ -805,29 +1077,34 @@ impl DesktopDriver for Native {
             );
             Ok(())
         };
-        let hit = |r: Rect| -> Result<()> {
+        let hit = |r: Rect, label: Option<&str>| -> Result<()> {
             let (x, y) = r.center();
-            let target = unsafe {
-                GetAncestor(
-                    WindowFromPoint(POINT {
-                        x: x.round() as i32,
-                        y: y.round() as i32,
-                    }),
-                    GA_ROOT,
-                )
+            let point = POINT {
+                x: x.round() as i32,
+                y: y.round() as i32,
             };
-            ensure!(target == hwnd(w), "Target covered");
+            let clear = unsafe {
+                let top = WindowFromPoint(point);
+                GetAncestor(top, GA_ROOT) == hwnd(w)
+                    || label
+                        .is_some_and(|label| in_own_popup(w, top, point, label, r).unwrap_or(false))
+            };
+            ensure!(clear, "Target covered");
             Ok(())
         };
         check()?;
-        hit(a.target.rect)?;
+        hit(a.target.rect, Some(&a.target.label))?;
         let (x, y) = a.target.rect.center();
+        let (button_down, button_up) =
+            rules::primary_button(unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0);
+        let (button_down, button_up) =
+            (MOUSE_EVENT_FLAGS(button_down), MOUSE_EVENT_FLAGS(button_up));
         let click = || -> Result<()> {
             check()?;
             send(&[
                 mouse(MOUSEEVENTF_MOVE, x, y, 0),
-                mouse(MOUSEEVENTF_LEFTDOWN, x, y, 0),
-                mouse(MOUSEEVENTF_LEFTUP, x, y, 0),
+                mouse(button_down, x, y, 0),
+                mouse(button_up, x, y, 0),
             ])
         };
         match &a.gesture {
@@ -862,7 +1139,17 @@ impl DesktopDriver for Native {
                         Ok(())
                     }
                 };
-                validate_field()?;
+                // Some apps move focus well after the click. A pause or a change
+                // of window still ends this at once.
+                let ready = rules::poll(
+                    Duration::from_millis(400),
+                    Duration::from_millis(40),
+                    || match check() {
+                        Err(e) => Some(Err(e)),
+                        Ok(()) => validate_field().ok().map(Ok),
+                    },
+                );
+                ready.unwrap_or_else(&validate_field)?;
                 for (i, c) in text.encode_utf16().enumerate() {
                     check()?;
                     if i > 0 && i % 16 == 0 {
@@ -878,11 +1165,11 @@ impl DesktopDriver for Native {
                 }
             }
             Gesture::Drag { to } => {
-                hit(*to)?;
+                hit(*to, None)?;
                 let (tx, ty) = to.center();
                 send(&[
                     mouse(MOUSEEVENTF_MOVE, x, y, 0),
-                    mouse(MOUSEEVENTF_LEFTDOWN, x, y, 0),
+                    mouse(button_down, x, y, 0),
                 ])?;
                 let mut error = None;
                 let mut last = (x, y);
@@ -898,7 +1185,7 @@ impl DesktopDriver for Native {
                     last = next;
                     thread::sleep(Duration::from_millis(6));
                 }
-                send(&[mouse(MOUSEEVENTF_LEFTUP, last.0, last.1, 0)])?;
+                send(&[mouse(button_up, last.0, last.1, 0)])?;
                 if let Some(e) = error {
                     return Err(e);
                 }

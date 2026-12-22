@@ -176,22 +176,7 @@ impl Catalog {
         ms: u64,
         fit: impl Fn(&T) -> bool,
     ) -> Result<Option<T>> {
-        let start = Instant::now();
-        let mut last = None;
-        let mut wait = 60;
-        loop {
-            if let Ok(data) = serde_json::from_value(self.read(step, Value::Null, &[]).await?) {
-                if fit(&data) {
-                    return Ok(Some(data));
-                }
-                last = Some(data);
-            }
-            if start.elapsed() >= Duration::from_millis(ms) {
-                return Ok(last);
-            }
-            tokio::time::sleep(Duration::from_millis(wait)).await;
-            wait = (wait + 15).min(170);
-        }
+        poll_until(ms, || self.read(step, Value::Null, &[]), fit).await
     }
     pub(super) async fn compare(&self, items: &[Item]) -> Result<bool> {
         let paths = items.iter().map(|i| i.path.as_str()).collect::<Vec<_>>();
@@ -211,6 +196,45 @@ impl Catalog {
         self.window.navigate(next.clone())?;
         self.current = next;
         Ok(())
+    }
+}
+/// Read until the page is ready or the time is up. A page that is still
+/// loading can hold up one read, so a slow answer only means "not ready yet".
+/// A closed window or a store refusal still ends the wait at once.
+async fn poll_until<T, F>(
+    ms: u64,
+    mut read: impl FnMut() -> F,
+    fit: impl Fn(&T) -> bool,
+) -> Result<Option<T>>
+where
+    T: serde::de::DeserializeOwned,
+    F: std::future::Future<Output = Result<Value>>,
+{
+    let start = Instant::now();
+    let mut last = None;
+    let mut wait = 60;
+    loop {
+        let mut stalled = None;
+        match read().await {
+            Ok(value) => {
+                if let Ok(data) = serde_json::from_value(value) {
+                    if fit(&data) {
+                        return Ok(Some(data));
+                    }
+                    last = Some(data);
+                }
+            }
+            Err(error) if error.is::<tokio::time::error::Elapsed>() => stalled = Some(error),
+            Err(error) => return Err(error),
+        }
+        if start.elapsed() >= Duration::from_millis(ms) {
+            return match (last, stalled) {
+                (None, Some(error)) => Err(error),
+                (last, _) => Ok(last),
+            };
+        }
+        tokio::time::sleep(Duration::from_millis(wait)).await;
+        wait = (wait + 15).min(170);
     }
 }
 // A duplicated promotional card cannot stand in for a missing product.
@@ -234,6 +258,48 @@ fn matches_url(url: &Url, expected: &Url) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    async fn stall() -> Result<Value> {
+        tokio::time::timeout(Duration::from_millis(1), std::future::pending::<()>())
+            .await
+            .context("The store stopped responding")?;
+        unreachable!()
+    }
+    #[tokio::test]
+    async fn a_page_that_is_slow_to_answer_is_read_again_within_the_time_allowed() {
+        let mut reads = 0;
+        let got = poll_until::<u32, _>(
+            2000,
+            || {
+                reads += 1;
+                let first = reads < 3;
+                async move {
+                    if first {
+                        stall().await
+                    } else {
+                        Ok(json!(7))
+                    }
+                }
+            },
+            |n| *n == 7,
+        )
+        .await
+        .unwrap();
+        assert_eq!((got, reads), (Some(7), 3));
+        let error = poll_until::<u32, _>(80, stall, |_| true).await.unwrap_err();
+        assert!(error.to_string().contains("stopped responding"));
+        let mut reads = 0;
+        let error = poll_until::<u32, _>(
+            2000,
+            || {
+                reads += 1;
+                async { Err(StoreDenied.into()) }
+            },
+            |_| true,
+        )
+        .await
+        .unwrap_err();
+        assert!(error.is::<StoreDenied>() && reads == 1);
+    }
     #[test]
     fn promoted_cards_neither_block_a_loaded_list_nor_replace_a_missing_product() {
         let mut page = Page::default();

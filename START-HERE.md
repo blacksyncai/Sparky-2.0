@@ -111,7 +111,7 @@ Choose **Connections > Voice > Test mic** to check the input level locally befor
 
 ## Built-in safety and emergency stop
 
-- **Move your mouse or type** on macOS to pause Hover immediately.
+- **Move your mouse or type** on macOS to pause Hover immediately. A twitch under 6 pixels is ignored.
 - **Press Escape twice quickly** to stop the active task and end any live voice call.
 - **Safety mode (default)** pauses for 45 seconds with an approval card before sending, paying, deleting, or changing access.
 - **Incognito shield (on by default)** skips detected private browser windows before reading content or taking screenshots. Password managers and password fields remain blocked even if Incognito shield is turned off.

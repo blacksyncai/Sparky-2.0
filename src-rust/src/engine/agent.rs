@@ -3,7 +3,7 @@ use crate::{
     navigation::{self, Navigation},
     providers::AgentMove,
 };
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 pub(super) fn window_pick(choice: &str) -> Pick {
     Pick {
@@ -129,14 +129,33 @@ fn has_followup(goal: &str) -> bool {
         .iter()
         .any(|word| q.contains(word))
 }
+/// Explicit input verbs in the request.
+fn input_verbs(goal: &str) -> usize {
+    required_inputs(goal, 0)
+}
 // A planner cannot claim a whole sequence finished after just opening
 // an app. Count explicit input verbs, without treating a requested summary
 // or a single "open the browser and search" as another physical action.
 fn required_actions(goal: &str, submissions: usize) -> usize {
+    let clean = navigation::without_prefix(goal);
+    (required_inputs(goal, submissions) + usize::from(wants_navigation(&clean))).max(1)
+}
+fn required_inputs(goal: &str, submissions: usize) -> usize {
     static INPUT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r"(?i)(?:^|\bthen\s+|\band\s+|;\s*)(?:(?:please|also)\s+)?(?:double[ -]click|click|tap|type|paste|press|drag|scroll)\s+").unwrap()
     });
+    // Typing focuses its own field, and a drag is one gesture. "Scroll down
+    // and click Pricing" can be done without scrolling.
+    static JOINED: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(concat!(
+            r"(?i)\b(?:click|tap|press|double[ -]click)(?: (?:on|in|into))? (?:the |a )?[\p{L}\p{N} ]{0,40}?(?:field|box|bar|search|input|editor)(?:,? (?:and|then|and then)) (type|paste)\b",
+            r"|\b(?:click|press) and (drag)\b",
+            r"|\bscroll(?: (?:up|down|further|more|a bit|a little|to the (?:bottom|top|end)))*(?:,? (?:and|then|and then)) (click|tap|type|press)\b"
+        ))
+        .unwrap()
+    });
     let clean = navigation::without_prefix(goal);
+    let clean = JOINED.replace_all(&clean, "$1$2$3");
     let mut n = 0;
     let mut typed = false;
     let mut remaining = submissions;
@@ -159,7 +178,7 @@ fn required_actions(goal: &str, submissions: usize) -> usize {
         }
         typed = action.ends_with("type") || action.ends_with("paste");
     }
-    (n + usize::from(wants_navigation(&clean))).max(1)
+    n
 }
 /// Only a named app followed by an explicit input can supply its own
 /// destination. Instructions referring to the source still need the source.
@@ -216,25 +235,123 @@ fn launch_allowed_by_goal(goal: &str, nav: &Navigation) -> bool {
     let lower = goal.to_lowercase();
     let target = nav.target().to_lowercase();
     match nav.destination {
-        navigation::Destination::App(_) => lower
-            .split(|c: char| !c.is_alphanumeric())
-            .collect::<Vec<_>>()
-            .windows(target.split_whitespace().count().max(1))
-            .any(|w| w.join(" ") == target),
+        navigation::Destination::App(_) => {
+            navigation::names_app(goal, nav.target())
+                || lower
+                    .split(|c: char| !c.is_alphanumeric())
+                    .collect::<Vec<_>>()
+                    .windows(target.split_whitespace().count().max(1))
+                    .any(|w| w.join(" ") == target)
+        }
         navigation::Destination::Url(_) => lower
             .split_whitespace()
             .any(|s| s.trim_end_matches(['.', ',']) == target),
     }
 }
-/// The screen changed before anything was sent, so looking again is safe.
+/// The proposal could not be used and nothing was sent. The text goes to the
+/// planner so it can correct itself. `shown` is what the user sees if it can't.
 #[derive(Debug)]
-struct Moved;
-impl std::fmt::Display for Moved {
+struct Replan {
+    shown: String,
+    hint: String,
+}
+impl std::fmt::Display for Replan {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("The target moved or the screen changed. I discarded the action.")
+        f.write_str(&self.shown)
     }
 }
-impl std::error::Error for Moved {}
+impl std::error::Error for Replan {}
+fn replan(shown: impl Into<String>, hint: impl Into<String>) -> anyhow::Error {
+    Replan {
+        shown: shown.into(),
+        hint: format!("Nothing was sent. {}", hint.into()),
+    }
+    .into()
+}
+
+/// How often the user asked for the same input. "Press Tab three times" and
+/// "click Next until the end" are requests to repeat. Everything else is one.
+fn requested_repeats(goal: &str) -> usize {
+    static TIMES: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?i)\b(?:(\d{1,2}|two|three|four|five|six|seven|eight|nine|ten) (?:more )?times|(twice)|(until|every page|all (?:the )?pages|(?:to|till) the end|repeatedly))\b",
+        )
+        .unwrap()
+    });
+    let Some(found) = TIMES.captures(goal) else {
+        return 1;
+    };
+    if found.get(2).is_some() {
+        return 2;
+    }
+    let Some(n) = found.get(1) else { return 10 };
+    let n = n.as_str().to_lowercase();
+    n.parse::<usize>()
+        .ok()
+        .or_else(|| {
+            [
+                "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
+            ]
+            .iter()
+            .position(|word| *word == n)
+            .map(|at| at + 2)
+        })
+        .unwrap_or(1)
+        .clamp(1, 10)
+}
+
+/// A page can be named without typing its address: "search YouTube for the
+/// song on this page" names youtube.com.
+fn names_site(goal: &str, nav: &Navigation) -> bool {
+    let navigation::Destination::Url(url) = &nav.destination else {
+        return false;
+    };
+    let Some(host) = reqwest::Url::parse(url)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_lowercase))
+    else {
+        return false;
+    };
+    let host = host.trim_start_matches("www.");
+    let goal = goal.to_lowercase();
+    if goal
+        .split_whitespace()
+        .any(|w| w.trim_matches(|c: char| !c.is_alphanumeric()) == host)
+    {
+        return true;
+    }
+    // Only a two-part host names one site. "news.google.com" is not "news".
+    let mut parts = host.split('.');
+    matches!((parts.next(), parts.next(), parts.next()), (Some(name), Some(_), None)
+        if name.len() >= 4 && goal.split(|c: char| !c.is_alphanumeric()).any(|w| w == name))
+}
+
+/// Input that often has nothing to show: a copy, a save, a scroll at the end
+/// of a page. No visible change is normal and must not end the task.
+fn may_change_nothing(gesture: &Gesture) -> bool {
+    match gesture {
+        Gesture::Scroll { .. } => true,
+        Gesture::Shortcut { key } => matches!(
+            key.as_str(),
+            "copy" | "select_all" | "find" | "save" | "escape" | "tab" | "address_bar"
+        ),
+        _ => false,
+    }
+}
+
+const MOVED: &str = "The target moved or the screen changed. I discarded the action.";
+
+fn targets_window(gesture: &Gesture) -> bool {
+    match gesture {
+        Gesture::Scroll { .. } => true,
+        Gesture::Shortcut { key } => matches!(
+            key.as_str(),
+            "back" | "forward" | "reload" | "escape" | "new_tab" | "find" | "address_bar"
+        ),
+        _ => false,
+    }
+}
+
 impl Run<'_> {
     pub(super) async fn agent_observation(
         &mut self,
@@ -283,7 +400,9 @@ impl Run<'_> {
     ) -> Result<Value> {
         let engine = self.engine;
         let mut history = Vec::<String>::new();
-        let mut actions = HashSet::new();
+        let mut actions = HashMap::<String, usize>::new();
+        let repeats = requested_repeats(goal);
+        let mut replans = 0;
         let mut launches = HashSet::new();
         let mut expected = None;
         let mut waits = 0;
@@ -345,22 +464,33 @@ impl Run<'_> {
                     && providers::visible_buttons(goal, view).is_some()
             }) {
                 let steps = tokio::time::timeout(
-                    Duration::from_secs(35),
+                    providers::step_timeout(c.p),
                     engine.brain.plan(c, goal, view, &self.planning),
                 )
                 .await
-                .context("The execution model took too long. No input sent.")??;
-                ensure!(
-                    !steps.is_empty()
-                        && steps.len() <= 10
-                        && steps
-                            .iter()
-                            .all(|s| s.click == Some(ClickBinding::ExactLabel)),
-                    "The execution model could not match the requested buttons"
-                );
+                .context("The execution model took too long. No input sent.")?;
+                // A reply that does not list one button per step is not a
+                // failed task. Nothing was sent, so plan one step at a time.
+                let steps = match steps {
+                    Err(error)
+                        if error
+                            .to_string()
+                            .starts_with("Expected one button per step") =>
+                    {
+                        Vec::new()
+                    }
+                    steps => steps?,
+                };
                 self.ready().await?;
-                engine.event("plan",json!({"req_id":self.id,"steps":steps.iter().map(|s|c.k.redactor.display(&s.goal)).collect::<Vec<_>>()}));
-                return self.desktop(c, DesktopPlan::Steps(&steps), observed).await;
+                let bound = !steps.is_empty()
+                    && steps.len() <= 10
+                    && steps
+                        .iter()
+                        .all(|s| s.click == Some(ClickBinding::ExactLabel));
+                if bound {
+                    engine.event("plan",json!({"req_id":self.id,"steps":steps.iter().map(|s|c.k.redactor.display(&s.goal)).collect::<Vec<_>>()}));
+                    return self.desktop(c, DesktopPlan::Steps(&steps), observed).await;
+                }
             }
             let start = Instant::now();
             let insertion = clean
@@ -387,7 +517,7 @@ impl Run<'_> {
                 };
                 let planner = async {
                     tokio::time::timeout(
-                        Duration::from_secs(35),
+                        providers::step_timeout(c.p),
                         engine
                             .brain
                             .next_move(c, goal, &history, clean.as_ref(), &self.planning),
@@ -466,10 +596,27 @@ impl Run<'_> {
                         !answer.trim().is_empty(),
                         "The model returned an empty reply"
                     );
-                    ensure!(
-                        count > 0,
-                        "The execution model stopped without taking any action."
-                    );
+                    let said = c.k.redactor.display(answer.trim());
+                    if count == 0 {
+                        ensure!(
+                            input_verbs(goal) == 0 && !wants_navigation(goal),
+                            "The execution model stopped without taking any action. {said}"
+                        );
+                        self.log(
+                            "complete",
+                            "Model replied",
+                            "No input sent",
+                            None,
+                            None,
+                            None,
+                        )?;
+                        // A reply to a request for work must not read as if the work was done.
+                        return Ok(if explicit_desktop(goal) {
+                            json!({"answer":format!("Nothing was sent. {said}"),"steps":0,"verified":false})
+                        } else {
+                            json!({"answer":said,"steps":0})
+                        });
+                    }
                     if count < required_actions(goal, submissions)
                         && turn < 12
                         && !history.last().is_some_and(|s| s.starts_with("Incomplete:"))
@@ -481,7 +628,7 @@ impl Run<'_> {
                         continue;
                     }
                     ensure!(count >= required_actions(goal, submissions),
-                        "The execution model stopped before completing all requested steps. Check the current window.");
+                        "The execution model stopped before completing all requested steps. Check the current window. {said}");
                     if !last_verified {
                         self.log(
                             "unverified",
@@ -492,12 +639,11 @@ impl Run<'_> {
                             None,
                         )?;
                         return Ok(
-                            json!({"answer":"I sent the action once, but couldn’t verify the result. Check the active window.","steps":count,"verified":false}),
+                            json!({"answer":format!("{said}\n\nI couldn’t verify the last action on screen, so check the active window."),"steps":count,"verified":false}),
                         );
                     }
-                    let reply = c.k.redactor.display(&answer);
                     self.log("complete", "Model replied", "", None, None, None)?;
-                    return Ok(json!({"answer":reply,"steps":count,"verified":true}));
+                    return Ok(json!({"answer":said,"steps":count,"verified":true}));
                 }
                 AgentMove::Wait { ms, reason } => {
                     waits += 1;
@@ -540,7 +686,7 @@ impl Run<'_> {
                     }
                     let explicit = launch_allowed_by_goal(goal, &nav);
                     ensure!(
-                        !current_view || explicit,
+                        !current_view || explicit || names_site(goal, &nav),
                         "I couldn't identify the requested target on the current page."
                     );
                     ensure!(
@@ -672,7 +818,6 @@ impl Run<'_> {
             };
             let mut f = observed.context("The requested destination isn’t open. No input sent.")?;
             let view = clean.as_ref().context("No window available")?;
-            step.valid()?;
             ensure!(
                 !c.k.redactor.secret(&serde_json::to_string(&step)?)
                     && !step
@@ -689,37 +834,32 @@ impl Run<'_> {
                     step.goal = format!("Click {}", step.goal);
                 }
             }
-            let pick = match choice {
-                Some(p) => p,
-                None => match suggestion.filter(|p| {
-                    step.click.is_some()
-                        && !step.double
-                        && p.confidence >= 0.86
-                        && p.clarity >= decision::CLARITY_SURE
-                        && hint.as_deref() == Some(&p.choice)
-                        && view
-                            .find(&p.choice)
-                            .is_some_and(|target| target.is_button_or_link() && !target.protected)
-                        && step
-                            .click_candidates(view)
-                            .is_ok_and(|targets| targets.len() == 1 && targets[0].id == p.choice)
-                }) {
-                    Some(p) => p,
-                    None => {
-                        self.resolve_agent_pick(c, view, &step, hint.as_deref())
-                            .await?
+            let prepared = self
+                .prepare_agent_action(c, view, &step, hint.as_deref(), choice, suggestion)
+                .await;
+            let (pick, action) = match prepared {
+                // Nothing was sent. Say what was wrong and let the planner
+                // choose again from the same view.
+                Err(error) if replans < 2 && error.is::<Replan>() => {
+                    replans += 1;
+                    if let Some(note) = error.downcast_ref::<Replan>() {
+                        self.log(
+                            "observed",
+                            "Choosing again",
+                            "The last choice couldn’t be used. Nothing was sent.",
+                            None,
+                            None,
+                            None,
+                        )?;
+                        history.push(note.hint.clone());
                     }
-                },
+                    expected = Some((f.window.pid, f.window.id));
+                    cached_after = Some(f);
+                    continue;
+                }
+                prepared => prepared?,
             };
             f.clocks.decision = elapsed(start);
-            ensure!(
-                !matches!(
-                    pick.choice.as_str(),
-                    "wait_loading" | "step_complete" | "escalate_planner"
-                ),
-                "The requested target wasn’t confirmed. No input sent."
-            );
-            let action = Action::resolve(view, &step, &pick)?;
             // Do not count waits or summaries as actions. Prevent the same input
             // being sent twice, even across cosmetic page changes or new model IDs.
             let key = signature((
@@ -729,11 +869,20 @@ impl Run<'_> {
                 &action.target.label,
                 &action.target.role,
             ));
-            let repeatable = matches!(action.gesture, Gesture::Scroll { .. });
+            // Tab only moves focus. Any other repeat needs the user to have
+            // asked for it, and a risky control is never pressed twice.
+            let allowed = match &action.gesture {
+                Gesture::Scroll { .. } => usize::MAX,
+                Gesture::Shortcut { key } if key == "tab" => 12,
+                _ if guard::danger(&action.target.label) => 1,
+                _ => repeats,
+            };
+            let sent = actions.entry(key.clone()).or_default();
             ensure!(
-                actions.insert(key.clone()) || repeatable,
+                *sent < allowed,
                 "Already sent this action once. I stopped before repeating it."
             );
+            *sent += 1;
             let result = match self
                 .execute_agent_action(c, &mut f, &step, &pick, &action)
                 .await
@@ -741,7 +890,9 @@ impl Run<'_> {
                 Err(error) if moved < 3 && error.is::<Moved>() => {
                     // Nothing was sent. Read the window again and choose again.
                     moved += 1;
-                    actions.remove(&key);
+                    if let Some(sent) = actions.get_mut(&key) {
+                        *sent -= 1;
+                    }
                     expected = Some((f.window.pid, f.window.id));
                     self.log(
                         "observed",
@@ -785,23 +936,83 @@ impl Run<'_> {
                 submissions += 1;
             }
             last_verified = verified_change;
+            let next_window = (after_frame.window.pid, after_frame.window.id);
+            let unchanged = after_frame.content_identity() == f.content_identity();
             if !(c.p.pixels || c.p.thumbnails) {
                 cached_after = Some(after_frame);
             }
             count += 1;
             waits = 0;
-            expected = Some((f.window.pid, f.window.id));
+            expected = Some(next_window);
             history.push(format!(
                 "Sent once: {}. {}",
                 c.k.redactor.display(&action.label()),
-                if last_verified {
+                if next_window.1 != f.window.id {
+                    "It opened a new window of the same app, which is now in front."
+                } else if last_verified {
                     "Control changed."
+                } else if unchanged {
+                    "No visible change, which is normal for this input. Do not repeat it."
                 } else {
                     "Window changed. Check the result before continuing."
                 }
             ));
         }
         bail!("Step limit reached after {count} actions. The goal is still unconfirmed.")
+    }
+
+    /// Turn a proposed step into one checked action on the view the planner saw.
+    async fn prepare_agent_action(
+        &self,
+        c: &Session<'_>,
+        view: &Frame,
+        step: &Step,
+        hint: Option<&str>,
+        choice: Option<Pick>,
+        suggestion: Option<Pick>,
+    ) -> Result<(Pick, Action)> {
+        if let Err(error) = step.valid() {
+            return Err(replan(
+                error.to_string(),
+                format!("{error}. Typed text must be one line of at most 1500 bytes without line breaks. Split longer text into separate type actions."),
+            ));
+        }
+        if let Err(error) = step.click_candidates(view) {
+            return Err(replan(
+                error.to_string(),
+                "Several visible controls share that label, or the quoted label is not on screen. If the request or the screen says which one is meant, name its row in goal, like \"Click Open in the Budget row\". Otherwise use clarify to ask which one.",
+            ));
+        }
+        let pick = match choice {
+            Some(p) => p,
+            None => match suggestion.filter(|p| {
+                step.click.is_some()
+                    && !step.double
+                    && p.confidence >= 0.86
+                    && p.clarity >= decision::CLARITY_SURE
+                    && hint == Some(&p.choice)
+                    && view
+                        .find(&p.choice)
+                        .is_some_and(|target| target.is_button_or_link() && !target.protected)
+                    && step
+                        .click_candidates(view)
+                        .is_ok_and(|targets| targets.len() == 1 && targets[0].id == p.choice)
+            }) {
+                Some(p) => p,
+                None => self.resolve_agent_pick(c, view, step, hint).await?,
+            },
+        };
+        if matches!(
+            pick.choice.as_str(),
+            "wait_loading" | "step_complete" | "escalate_planner"
+        ) {
+            return Err(replan(
+                "The requested target wasn’t confirmed. No input sent.",
+                "The target wasn’t confirmed in this view. Use wait if the window is loading, choose another visible control, or explain with done.",
+            ));
+        }
+        let action = Action::resolve(view, step, &pick)?;
+        Ok((pick, action))
     }
 
     async fn resolve_agent_pick(
@@ -828,10 +1039,12 @@ impl Run<'_> {
             || pick.confidence < 0.70
             || pick.clarity < decision::CLARITY_FLOOR
         {
-            ensure!(
-                pick.model != "planner" && pick.model != decision::FALLBACK_MODEL,
-                "The model could not identify a safe target."
-            );
+            if pick.model == "planner" || pick.model == decision::FALLBACK_MODEL {
+                return Err(replan(
+                    "The model could not identify a safe target.",
+                    "The target could not be identified. Choose a clearly visible control or explain with done.",
+                ));
+            }
             let mut next = self.engine.brain.choose(c, clean, s, None, true).await?;
             next.external = next.external.max(pick.external);
             next.injection = next.injection.max(pick.injection);
@@ -839,10 +1052,12 @@ impl Run<'_> {
             pick = next;
         }
         if let Some(hint) = hint.filter(|id| clean.find(id).is_some()) {
-            ensure!(
-                pick.choice == hint,
-                "The execution model and target selector disagreed. No input sent."
-            );
+            if pick.choice != hint {
+                return Err(replan(
+                    "The execution model and target selector disagreed. No input sent.",
+                    "The chosen element did not match its description. Look at the elements again and make target and goal name the same control.",
+                ));
+            }
         }
         Ok(pick)
     }
@@ -913,6 +1128,7 @@ impl Run<'_> {
             );
             None
         };
+        self.note_windows(action, &f.window).await;
         let start = Instant::now();
         let visual = matches!(action.target.role.as_str(), "ocr" | "grid");
         let latest = self
@@ -953,19 +1169,33 @@ impl Run<'_> {
                         {
                             target.rect = action.target.rect;
                             if check.content_identity() == expected {
-                                return Err(Moved.into());
+                                return Err(Moved(MOVED).into());
                             }
                         }
-                        bail!("The target moved or the screen changed. I discarded the action.");
+                        // Other content changed. Nothing was reviewed or
+                        // sent, so plan again from what is there now.
+                        ensure!(!guard::danger(&action.target.label), "{MOVED}");
+                        return Err(Moved(MOVED).into());
                     }
                     true
+                } else if verdict == Verdict::Allow
+                    && targets_window(&action.gesture)
+                    && !guard::private_frame(latest)
+                {
+                    // Scrolling and going back aim at the window, not at a
+                    // control, so a ticking page does not matter.
+                    latest.window.id == f.window.id && latest.window.pid == f.window.pid
                 } else {
                     latest.identity() == f.identity() && (!visual || f.matches_visual(latest))
                 };
-                ensure!(
-                    same,
-                    "The target moved or the screen changed. I discarded the action."
-                );
+                if !same
+                    && verdict == Verdict::Allow
+                    && action.target.role != "GrokComposer"
+                    && !guard::danger(&action.target.label)
+                {
+                    return Err(Moved(MOVED).into());
+                }
+                ensure!(same, "{MOVED}");
                 Ok(())
             })
             .await?;
@@ -993,14 +1223,26 @@ impl Run<'_> {
         let start = Instant::now();
         let original = before.content_identity();
         let mut last = None;
+        let mut seen = None;
         let label = c.k.redactor.display(&action.label());
         for ms in [50, 140, 290, 510, 850, 1350, 2100] {
             tokio::time::sleep(Duration::from_millis(ms).saturating_sub(start.elapsed())).await;
-            let after = self
-                .agent_observation(false, Some((before.window.pid, before.window.id)))
-                .await?;
+            let after = self.agent_observation(false, None).await?;
+            let opened = self.opened_window(&before.window, &after.window);
+            ensure!(
+                opened
+                    || (after.window.pid == before.window.pid
+                        && after.window.id == before.window.id),
+                "Focus changed. I stopped before working in a different window."
+            );
             let identity = after.content_identity();
-            if after.source.contains("(partial)")
+            // A dense page is cut short on every read. Two identical reads
+            // that differ from the first still show that the window changed.
+            // They never count as proof of the result.
+            let cut_off = after.source.contains("(partial)")
+                && !after.source.contains("(many controls)")
+                && !before.source.contains("(partial)");
+            if (cut_off && !opened)
                 || identity == original
                 || expected.as_ref().is_some_and(|digest| {
                     &after.field_digest != digest
@@ -1008,10 +1250,12 @@ impl Run<'_> {
                 })
             {
                 last = None;
+                seen = Some(after);
                 continue;
             }
-            let gone = matches!(action.gesture, Gesture::Click | Gesture::Double)
-                && before.lost_target(&after, &action.target);
+            let gone = opened
+                || matches!(action.gesture, Gesture::Click | Gesture::Double)
+                    && before.lost_target(&after, &action.target);
             let typed = matches!(action.gesture, Gesture::Type { submit: false, .. })
                 && !after.field_digest.is_empty()
                 && after.field_digest != before.field_digest;
@@ -1022,7 +1266,9 @@ impl Run<'_> {
                 self.log(
                     if gone || typed { "verified" } else { "changed" },
                     &label,
-                    if gone {
+                    if opened {
+                        "New window opened"
+                    } else if gone {
                         "Control changed"
                     } else if typed {
                         "Field changed"
@@ -1057,6 +1303,9 @@ impl Run<'_> {
             Some(pick),
             Some(action.target.rect),
         )?;
+        if let Some(after) = seen.filter(|_| may_change_nothing(&action.gesture)) {
+            return Ok((false, after));
+        }
         bail!("Input sent once. I couldn’t confirm a change and won’t repeat it.")
     }
 }
@@ -1076,6 +1325,57 @@ mod tests {
         );
         assert_eq!(required_actions("Type hello and press Tab", 1), 2);
         assert_eq!(required_actions("Click Next then press Enter", 1), 2);
+    }
+
+    #[test]
+    fn one_gesture_is_counted_once() {
+        for (goal, n) in [
+            ("Click the search box and type cats", 1),
+            ("Click in the address bar then type example", 1),
+            ("Click and drag the slider", 1),
+            ("Scroll down and click Pricing", 1),
+            ("Scroll to the bottom and click Pricing", 1),
+            ("Open Notes and click Refresh Metrics", 2),
+            ("Click Next then click Save", 2),
+            ("Click Save and type hello", 2),
+        ] {
+            assert_eq!(required_actions(goal, 0), n, "{goal}");
+        }
+    }
+
+    #[test]
+    fn repeats_need_an_explicit_request() {
+        for (goal, n) in [
+            ("Press Tab three times", 3),
+            ("Press down 4 times", 4),
+            ("Click Next twice", 2),
+            ("Click Next until the end", 10),
+            ("Click Next", 1),
+            ("Open the Times website", 1),
+        ] {
+            assert_eq!(requested_repeats(goal), n, "{goal}");
+        }
+    }
+
+    #[test]
+    fn a_site_named_in_words_is_not_a_guess() {
+        let url = |u: &str| Navigation::web(u, None);
+        assert!(names_site(
+            "Search YouTube for the song on this page",
+            &url("https://www.youtube.com/results?search_query=a")
+        ));
+        assert!(names_site(
+            "In this tab go to gmail.com",
+            &url("https://gmail.com")
+        ));
+        assert!(!names_site(
+            "Open the visible news results",
+            &url("https://news.google.com/")
+        ));
+        assert!(!names_site(
+            "Search YouTube for this",
+            &url("https://youtube.com.evil.example/")
+        ));
     }
 
     #[test]

@@ -26,6 +26,52 @@ pub fn http() -> Client {
         .build()
         .expect("HTTP client")
 }
+/// A reply with an error status. Callers match on the status, never the text.
+#[derive(Debug)]
+pub(crate) struct HttpFailure {
+    pub status: u16,
+    message: String,
+}
+impl std::fmt::Display for HttpFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+impl std::error::Error for HttpFailure {}
+/// The status of a failed model request, if a server answered at all.
+pub(crate) fn failed_status(error: &anyhow::Error) -> Option<u16> {
+    error.downcast_ref::<HttpFailure>().map(|f| f.status)
+}
+/// Google answers a wrong API key with 400. Look only for its fixed reason
+/// code. Nothing else from the body is kept, shown or logged.
+async fn rejected_key(mut response: reqwest::Response) -> bool {
+    const LIMIT: usize = 16 * 1024;
+    let gzipped = response
+        .headers()
+        .get(reqwest::header::CONTENT_ENCODING)
+        .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"gzip"));
+    let mut bytes = Vec::new();
+    while let Ok(Some(part)) = response.chunk().await {
+        if bytes.len() + part.len() > LIMIT {
+            return false;
+        }
+        bytes.extend_from_slice(&part);
+    }
+    if gzipped {
+        let mut out = Vec::new();
+        let mut decoder =
+            flate2::read::MultiGzDecoder::new(bytes.as_slice()).take(LIMIT as u64 * 4);
+        if decoder.read_to_end(&mut out).is_err() {
+            return false;
+        }
+        bytes = out;
+    }
+    serde_json::from_slice::<Value>(&bytes).is_ok_and(|v| {
+        v["error"]["details"]
+            .as_array()
+            .is_some_and(|d| d.iter().any(|item| item["reason"] == "API_KEY_INVALID"))
+    })
+}
 pub async fn request(req: RequestBuilder, provider: &str) -> Result<Value> {
     const LIMIT: usize = 32 * 1024 * 1024;
     let mut response = req
@@ -45,16 +91,25 @@ pub async fn request(req: RequestBuilder, provider: &str) -> Result<Value> {
     let status = response.status();
     if !status.is_success() {
         // Never mirror error bodies. A gateway may echo keys or private prompts.
-        let why = match status.as_u16() {
+        let code = status.as_u16();
+        let wrong_key = code == 400 && rejected_key(response).await;
+        let why = match code {
+            400 if wrong_key => "Google did not accept this API key. Update it in Connections",
             401 if provider == "Anthropic API" => "Update the Anthropic API key in Connections, or choose Claude subscription to use your CLI sign-in",
             401 | 403 => "Check your credentials or access",
             402 => "Check available credit",
             429 => "Rate limited, try again later",
             400 | 422 => "The service rejected this request",
+            404 => "Not found. Check the model, voice or address in Connections",
             409 => "Check the published version",
+            500..=599 => "The service is busy or unavailable. Try again in a minute",
             _ => "Request failed",
         };
-        bail!("{provider} returned {status}. {why}")
+        return Err(HttpFailure {
+            status: code,
+            message: format!("{provider} returned {status}. {why}"),
+        }
+        .into());
     }
     let gzipped = response
         .headers()
@@ -487,12 +542,18 @@ const SERVICE: &str = "app.reflexdesk.desktop";
 mod vault {
     use super::*;
     use security_framework::passwords::*;
-    pub fn get(name: &str) -> Option<String> {
-        String::from_utf8(get_generic_password(SERVICE, name).ok()?).ok()
+    const NOT_FOUND: i32 = -25300;
+    /// `Err` means the Keychain refused, which is not the same as no key.
+    pub fn get(name: &str) -> Result<Option<String>> {
+        match get_generic_password(SERVICE, name) {
+            Ok(data) => Ok(String::from_utf8(data).ok()),
+            Err(e) if e.code() == NOT_FOUND => Ok(None),
+            Err(e) => Err(e.into()),
+        }
     }
     pub fn set(name: &str, value: &str) -> Result<()> {
         if value.is_empty() {
-            if get(name).is_some() {
+            if get(name)?.is_some() {
                 delete_generic_password(SERVICE, name)?
             }
         } else {
@@ -506,16 +567,21 @@ mod vault {
     use super::*;
     use windows::{
         core::{PCWSTR, PWSTR},
-        Win32::Security::Credentials::*,
+        Win32::{Foundation::ERROR_NOT_FOUND, Security::Credentials::*},
     };
     fn target(n: &str) -> Vec<u16> {
         format!("{SERVICE}/{n}\0").encode_utf16().collect()
     }
-    pub fn get(name: &str) -> Option<String> {
+    /// `Err` means Credential Manager refused, which is not the same as no key.
+    pub fn get(name: &str) -> Result<Option<String>> {
         unsafe {
             let key = target(name);
             let mut c = std::ptr::null_mut();
-            CredReadW(PCWSTR(key.as_ptr()), CRED_TYPE_GENERIC, None, &mut c).ok()?;
+            match CredReadW(PCWSTR(key.as_ptr()), CRED_TYPE_GENERIC, None, &mut c) {
+                Ok(()) => {}
+                Err(e) if e.code() == ERROR_NOT_FOUND.to_hresult() => return Ok(None),
+                Err(e) => return Err(e.into()),
+            }
             let cred = &*c;
             let v = if cred.CredentialBlobSize == 0 || cred.CredentialBlob.is_null() {
                 None
@@ -528,14 +594,14 @@ mod vault {
                 .map(str::to_owned)
             };
             CredFree(c.cast());
-            v
+            Ok(v)
         }
     }
     pub fn set(name: &str, value: &str) -> Result<()> {
         let mut key = target(name);
         unsafe {
             if value.is_empty() {
-                if get(name).is_some() {
+                if get(name)?.is_some() {
                     CredDeleteW(PCWSTR(key.as_ptr()), CRED_TYPE_GENERIC, None)?;
                 }
             } else {
@@ -556,8 +622,8 @@ mod vault {
 #[cfg(not(any(windows, target_os = "macos")))]
 mod vault {
     use super::*;
-    pub fn get(_: &str) -> Option<String> {
-        None
+    pub fn get(_: &str) -> Result<Option<String>> {
+        Ok(None)
     }
     pub fn set(_: &str, _: &str) -> Result<()> {
         bail!("OS credential storage unavailable")
@@ -645,6 +711,8 @@ pub struct Keys {
     // grant access, and replacing credentials always ends the session.
     tested_local: Option<(String, Protocol)>,
     sources: Arc<BTreeMap<&'static str, &'static str>>,
+    // Services whose saved key exists or may exist, but could not be read.
+    blocked: Arc<Vec<&'static str>>,
     pub redactor: Redactor,
     pub voice: String,
     pub agent: String,
@@ -659,6 +727,7 @@ impl Default for Keys {
             local_base: Arc::from(LOCAL_BASE),
             tested_local: None,
             sources: Arc::default(),
+            blocked: Arc::default(),
             redactor: Default::default(),
             voice: String::new(),
             agent: String::new(),
@@ -721,6 +790,7 @@ impl Keys {
         }
         let mut values = HashMap::new();
         let mut sources = BTreeMap::new();
+        let mut blocked = Vec::new();
         let remote_match = env
             .get("COMPATIBLE_BASE_URL")
             .is_some_and(|s| binds(s, base, false));
@@ -751,7 +821,7 @@ impl Keys {
             ("firecrawl", &["FIRECRAWL_API_KEY"]),
             ("claude", &["CLAUDE_CODE_OAUTH_TOKEN"]),
         ] {
-            let stored = if use_vault && SERVICES.contains(&n) {
+            let read = if use_vault && SERVICES.contains(&n) {
                 if n == "compatible" {
                     // Unscoped legacy keys require explicit re-entry for a specific endpoint.
                     vault::get(&Self::endpoint_vault(n, base))
@@ -761,8 +831,10 @@ impl Keys {
                     vault::get(n)
                 }
             } else {
-                None
+                Ok(None)
             };
+            let refused = read.is_err();
+            let stored = read.unwrap_or_default();
             let candidate = names.iter().find_map(|k| {
                 env.get(*k)
                     .filter(|s| !s.trim().is_empty())
@@ -788,6 +860,8 @@ impl Keys {
                 sources.insert(n, source);
                 hidden.push(v.clone());
                 values.insert(n.to_string(), v);
+            } else if refused {
+                blocked.push(n);
             }
         }
         let voice = env.get("FISH_VOICE_ID").cloned().unwrap_or_default();
@@ -802,6 +876,7 @@ impl Keys {
             local_base: Arc::from(local_base),
             tested_local: None,
             sources: Arc::new(sources),
+            blocked: Arc::new(blocked),
             voice,
             agent,
             redactor: Redactor::new(hidden),
@@ -809,6 +884,10 @@ impl Keys {
     }
     pub fn present(&self, name: &str) -> bool {
         self.values.contains_key(name)
+    }
+    /// The system credential store refused to hand over this service's key.
+    pub fn blocked(&self, name: &str) -> bool {
+        self.blocked.contains(&name)
     }
     pub fn status(&self) -> BTreeMap<&'static str, bool> {
         SERVICES.into_iter().map(|k| (k, self.present(k))).collect()
@@ -822,6 +901,20 @@ impl Keys {
     pub fn matches_endpoint(&self, p: &Prefs) -> Result<bool> {
         let (remote, local) = Self::bases(p)?;
         Ok(*self.compatible_base == remote && *self.local_base == local)
+    }
+    #[cfg(test)]
+    pub fn with(service: &str) -> Self {
+        Self {
+            values: Arc::new(HashMap::from([(service.to_owned(), "fixture".to_owned())])),
+            ..Default::default()
+        }
+    }
+    #[cfg(test)]
+    pub fn with_blocked(service: &'static str) -> Self {
+        Self {
+            blocked: Arc::new(vec![service]),
+            ..Default::default()
+        }
     }
     #[cfg(test)]
     pub fn with_local_key(base: &str, key: &str) -> Self {
@@ -888,7 +981,7 @@ impl Keys {
             n.to_owned()
         };
         vault::set(&key, s)
-            .map_err(|_| anyhow!("Could not save the key in your system credential store"))?;
+            .map_err(|_| anyhow!("Your system credential store refused this change. Allow access for Hover, then try again"))?;
         Self::for_prefs(true, p)
     }
 }
@@ -1009,6 +1102,45 @@ pub fn load_prefs(dir: &Path, keys: &Keys) -> Prefs {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn failed_replies_say_what_to_fix_without_repeating_the_body() {
+        use axum::{http::StatusCode, routing::get, Router};
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", socket.local_addr().unwrap());
+        let google = r#"{"error":{"code":400,"message":"private echo","details":[{"reason":"API_KEY_INVALID"}]}}"#;
+        let app = Router::new()
+            .route(
+                "/key",
+                get(move || async move { (StatusCode::BAD_REQUEST, google) }),
+            )
+            .route(
+                "/bad",
+                get(|| async { (StatusCode::BAD_REQUEST, "private echo") }),
+            )
+            .route(
+                "/gone",
+                get(|| async { (StatusCode::NOT_FOUND, "private echo") }),
+            )
+            .route(
+                "/busy",
+                get(|| async { (StatusCode::SERVICE_UNAVAILABLE, "private echo") }),
+            );
+        let server = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+        for (path, status, text) in [
+            ("key", 400, "did not accept this API key"),
+            ("bad", 400, "rejected this request"),
+            ("gone", 404, "Check the model"),
+            ("busy", 503, "busy or unavailable"),
+        ] {
+            let error = request(http().get(format!("{url}/{path}")), "Fixture")
+                .await
+                .unwrap_err();
+            assert_eq!(failed_status(&error), Some(status), "{path}");
+            assert!(error.to_string().contains(text), "{path}: {error}");
+            assert!(!error.to_string().contains("private echo"));
+        }
+        server.abort();
+    }
     #[test]
     fn normalized_bases_reject_credentials_and_non_loopback_local_hosts() {
         for (value, wire, expected) in [

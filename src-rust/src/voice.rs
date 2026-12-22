@@ -54,10 +54,142 @@ pub(crate) fn instructions(native: bool) -> String {
     ), studio, switch_voice)
 }
 
+const TOOL_TIMEOUT: &str = "Voice tool timed out";
+type StopReason = (&'static str, &'static str, &'static [&'static str]);
+// Engine messages that are fixed text, with the receipt code and the reason
+// the speech model may repeat. Match them whole and send only our wording.
+const STOP_REASONS: &[StopReason] = &[
+    (
+        "task_timeout",
+        "The task ran out of time. Some steps may have completed. Check the screen before trying again.",
+        &[TOOL_TIMEOUT],
+    ),
+    (
+        "task_stopped",
+        "The task was stopped.",
+        &["Stopped", "Run cancelled", "This run has stopped", "System command stopped"],
+    ),
+    (
+        "desktop_paused",
+        "The task paused because the mouse or keyboard was used, or it was stopped. Ask the caller whether to try again.",
+        &["Stopped or paused", "Run paused or stopped", "Input stopped"],
+    ),
+    (
+        "pause_timeout",
+        "The task was paused and timed out. Ask the caller whether to try again.",
+        &["The task was paused and timed out."],
+    ),
+    (
+        "desktop_running",
+        "Another desktop task is still running. Wait for it to finish or stop it first.",
+        &["Finish or stop your current task first"],
+    ),
+    (
+        "approval_expired",
+        "The approval card expired. Ask the caller to repeat the task and review the new card.",
+        &["Approval timed out", "Approval expired. Repeat the task."],
+    ),
+    (
+        "approval_declined",
+        "The approval card was declined or closed. Do not repeat the action unless the caller asks.",
+        &["Action cancelled"],
+    ),
+    (
+        "desktop_ambiguous",
+        "Hover could not match one exact control. Ask the caller to name the button and its row or section.",
+        &[
+            "Several controls match. Name the row or section.",
+            "Target is still ambiguous. No action taken.",
+            "Missing or ambiguous control",
+            "Expected one visible button",
+        ],
+    ),
+    (
+        "desktop_unclear",
+        "Hover found no clear action in that request. Ask the caller what to click, type or open.",
+        &["No clear action was identified. No input sent."],
+    ),
+    (
+        "model_timeout",
+        "The execution model took too long. Try again or choose a faster model.",
+        &[
+            "The execution model took too long. No input sent.",
+            "The execution model took too long. No further input was sent.",
+        ],
+    ),
+    (
+        "window_changed",
+        "The window in front changed while Hover was working. Bring the target window to the front and try again.",
+        &[
+            "Front window changed during capture",
+            "Target window changed. Start a new task.",
+            "Visual target changed. Repeat the task.",
+            "The selected application is no longer in front",
+            "Another app took focus",
+            "Window changed during scan",
+            "Window changed",
+        ],
+    ),
+    (
+        "window_loading",
+        "The window is still loading. Try again once it settles.",
+        &["The window is still loading. Try again once it settles."],
+    ),
+    (
+        "desktop_window",
+        "No app window is in front. Open or select the app first.",
+        &["No window available", "Choose an application window", "Focus a desktop window first"],
+    ),
+    (
+        "desktop_unverified",
+        "Hover sent the input once but could not confirm the result. Check the screen before repeating it.",
+        &[
+            "Input sent once. No stable change verified.",
+            "Input sent once. I couldn’t confirm a change and won’t repeat it.",
+            "Action sent once. Check its result.",
+            "Input sent. Focus changed, so verification stopped.",
+        ],
+    ),
+    (
+        "desktop_private",
+        "Hover does not read or control private or protected windows.",
+        &[
+            "Protected window excluded",
+            "Incognito or private window excluded",
+            "Private screen after action",
+            "Protected screen after action. Verification stopped.",
+        ],
+    ),
+    (
+        "desktop_untrusted",
+        "Hover stopped because it detected untrusted instructions on screen.",
+        &[
+            "Untrusted screen instructions detected. No input sent.",
+            "Untrusted instruction after action",
+            "Stopped before sending the untrusted screen to a model",
+        ],
+    ),
+    (
+        "desktop_mode",
+        "The current mode does not use the desktop. The caller can choose a desktop mode in Hover.",
+        &[
+            "Desktop mode required",
+            "Choose a desktop mode to control the active window",
+            "Choose a desktop mode to read the active window",
+        ],
+    ),
+];
+
 // Send only fixed access instructions to the speech provider. Other errors
 // can contain window names, URLs or provider details.
 fn access_error(name: &str, error: &anyhow::Error) -> Option<(&'static str, &'static str)> {
     let message = error.to_string();
+    if let Some((code, reason, _)) = STOP_REASONS
+        .iter()
+        .find(|(_, _, known)| known.contains(&message.as_str()))
+    {
+        return Some((code, reason));
+    }
     if matches!(
         message.as_str(),
         "Expected an argument object"
@@ -105,6 +237,19 @@ fn access_error(name: &str, error: &anyhow::Error) -> Option<(&'static str, &'st
         };
         if reason.is_some() {
             return reason;
+        }
+        // These two carry details after a fixed opening. Drop the details.
+        if message.starts_with("Missing or ambiguous control") {
+            return Some((
+                "desktop_ambiguous",
+                "Hover could not match one exact control. Ask the caller to name the button and its row or section.",
+            ));
+        }
+        if message.starts_with("Step limit reached after") {
+            return Some((
+                "step_limit",
+                "Hover reached its step limit. Some steps may have completed. Check the screen.",
+            ));
         }
     }
     if message.starts_with("Allow Accessibility for Hover")
@@ -158,6 +303,11 @@ fn access_error(name: &str, error: &anyhow::Error) -> Option<(&'static str, &'st
     }
 }
 
+fn tool_error(name: &str, error: &anyhow::Error) -> Value {
+    let reason = access_error(name, error).map_or("Tool stopped or unavailable", |issue| issue.1);
+    json!({"error":reason})
+}
+
 // Derive transcript receipts only from a completed native call. Never use
 // model prose or the contents of a tool response as a UI label.
 fn receipt(name: &str, result: &Result<Value>) -> &'static str {
@@ -202,17 +352,84 @@ const VOICE_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 const VOICE_MAX_DURATION: Duration = Duration::from_secs(1800);
 const IDLE_LIMIT: &str = "Voice session closed after 5 minutes of inactivity";
 const CALL_LIMIT: &str = "Voice session reached the 30-minute safety limit";
+const GEMINI_REFUSED: &str =
+    "Gemini refused the session. Check your Google AI key and model access, then start voice again.";
+const GEMINI_TROUBLE: &str =
+    "Gemini had a problem or your quota is used up. Wait a moment, then start voice again.";
+const GEMINI_ENDED: &str = "Gemini ended the call. Start voice again.";
+const GOOGLE_KEY: &str = "Google refused the key. Check your Google AI key in Connections.";
+const GOOGLE_MODEL: &str = "This Gemini Live model is not available to your Google AI key";
+const GOOGLE_QUOTA: &str = "Your Google AI usage limit is reached. Check your quota or try later.";
+const GOOGLE_DOWN: &str = "Gemini Live is temporarily unavailable";
+const GOOGLE_OFFLINE: &str = "Could not reach Gemini Live. Check your internet connection.";
+const FISH_REFUSED: &str =
+    "Fish Audio refused the session. Check your key and credits, then start voice again.";
+const FISH_ENDED: &str = "Fish Audio ended the call. Start voice again.";
+const FISH_TROUBLE: &str = "Fish Audio could not answer several times. Start voice again.";
+const END_REASONS: [&str; 13] = [
+    IDLE_LIMIT,
+    CALL_LIMIT,
+    GEMINI_REFUSED,
+    GEMINI_TROUBLE,
+    GEMINI_ENDED,
+    GOOGLE_KEY,
+    GOOGLE_MODEL,
+    GOOGLE_QUOTA,
+    GOOGLE_DOWN,
+    GOOGLE_OFFLINE,
+    FISH_REFUSED,
+    FISH_ENDED,
+    FISH_TROUBLE,
+];
+
+fn close_code(message: Option<&Message>) -> Option<u16> {
+    match message {
+        Some(Message::Close(Some(frame))) => Some(frame.code.into()),
+        _ => None,
+    }
+}
+// The caller did not hang up, so a close is never reported as a normal end.
+fn gemini_closed(code: Option<u16>) -> &'static str {
+    match code {
+        Some(1007 | 1008) => GEMINI_REFUSED,
+        Some(1011 | 1013) => GEMINI_TROUBLE,
+        _ => GEMINI_ENDED,
+    }
+}
+fn fish_closed(code: Option<u16>) -> &'static str {
+    match code {
+        Some(1007 | 1008) => FISH_REFUSED,
+        _ => FISH_ENDED,
+    }
+}
+fn google_refusal(error: &tokio_tungstenite::tungstenite::Error) -> &'static str {
+    let tokio_tungstenite::tungstenite::Error::Http(reply) = error else {
+        return GOOGLE_OFFLINE;
+    };
+    match reply.status().as_u16() {
+        400 | 401 | 403 => GOOGLE_KEY,
+        404 => GOOGLE_MODEL,
+        429 => GOOGLE_QUOTA,
+        _ => GOOGLE_DOWN,
+    }
+}
+
+// Fish Live 3 gives a client tool 90 seconds. Revoke pending input first.
+// The other services wait, so allow a multi-step task and its approvals.
+fn tool_limit(service: Speech) -> Duration {
+    Duration::from_secs(if service == Speech::Fish { 85 } else { 280 })
+}
 
 // Only surface our own messages. Transport errors may contain provider details.
 fn end_message(result: &Result<()>, disconnected: &'static str) -> &'static str {
     match result {
         Ok(()) => "Call ended",
-        Err(error) => match error.downcast_ref::<&str>().copied() {
-            Some(IDLE_LIMIT) => IDLE_LIMIT,
-            Some(CALL_LIMIT) => CALL_LIMIT,
-            _ => disconnected,
-        },
+        Err(error) => own_reason(error).unwrap_or(disconnected),
     }
+}
+fn own_reason(error: &anyhow::Error) -> Option<&'static str> {
+    let text = error.downcast_ref::<&str>()?;
+    END_REASONS.into_iter().find(|reason| reason == text)
 }
 #[cfg(all(target_os = "macos", feature = "desktop"))]
 mod direct;
@@ -229,6 +446,8 @@ struct Call {
     seen: HashMap<String, CancellationToken>,
     chat: Arc<Mutex<Chat>>,
     ready: bool,
+    // Every tool in progress holds a clone. A long task is not an idle call.
+    working: Arc<()>,
 }
 
 impl Drop for Call {
@@ -255,6 +474,7 @@ struct Permit {
     native: bool,
     cancel: CancellationToken,
     chat: Arc<Mutex<Chat>>,
+    _working: Arc<()>,
 }
 type ToolRestriction = Arc<dyn Fn(&str, &Value) -> bool + Send + Sync>;
 #[derive(Clone, Default)]
@@ -356,14 +576,19 @@ async fn handshake(keys: &Keys, payload: Value) -> Result<dial::Socket> {
         .insert("x-goog-api-key", keys.need("google")?.parse()?);
     let (mut ws, _) = dial::open(req)
         .await
-        .context("Gemini Live connection failed")?;
+        .map_err(|error| anyhow::anyhow!(google_refusal(&error)))?;
     ws.send(Message::Text(payload.to_string().into())).await?;
     while let Some(frame) = ws.next().await {
         let message = frame.context("Gemini Live rejected the configuration")?;
-        if let Message::Close(close) = message {
+        if message.is_close() {
+            let code = close_code(Some(&message));
+            ensure!(
+                !matches!(code, Some(1007 | 1008 | 1011 | 1013)),
+                gemini_closed(code)
+            );
             bail!(
                 "Gemini Live closed during setup ({})",
-                close.map(|v| u16::from(v.code)).unwrap_or_default()
+                code.unwrap_or_default()
             )
         }
         if !message.is_text() && !message.is_binary() {
@@ -401,6 +626,12 @@ impl Voice {
         call.as_ref()
             .filter(|call| call.ready)
             .map(|call| call.id.clone())
+    }
+    fn working(&self, id: &str) -> bool {
+        let state = self.call.lock().unwrap();
+        state
+            .as_ref()
+            .is_some_and(|call| call.id == id && Arc::strong_count(&call.working) > 1)
     }
     fn set_link(&self, id: &str, ready: bool) -> Result<()> {
         let mut state = self.call.lock().unwrap();
@@ -524,7 +755,11 @@ impl Voice {
                 .as_ref()
                 .is_some_and(|c| c.id == id && c.send.is_some() && !c.ready)
             {
-                ensure!(kind == "audio", "Voice reconnecting");
+                // A release or an interrupt has nothing to act on between legs.
+                ensure!(
+                    matches!(kind, "audio" | "end" | "interrupt"),
+                    "Voice reconnecting"
+                );
                 return Ok(());
             }
             state
@@ -555,8 +790,11 @@ impl Voice {
             }
             _ => bail!("Invalid voice input"),
         };
-        sender.try_send(value).context("Voice channel is busy")?;
-        Ok(())
+        match sender.try_send(value) {
+            // A slow network loses a little sound. It must not end the call.
+            Err(mpsc::error::TrySendError::Full(_)) if kind == "audio" => Ok(()),
+            sent => sent.context("Voice channel is busy"),
+        }
     }
 
     fn permit(&self, id: &str, call_id: &str, name: &str) -> Result<Permit> {
@@ -576,6 +814,7 @@ impl Voice {
                 native,
                 cancel: call.life.child_token(),
                 chat: call.chat.clone(),
+                _working: call.working.clone(),
             });
         }
         ensure!(
@@ -592,6 +831,7 @@ impl Voice {
             native,
             cancel,
             chat: call.chat.clone(),
+            _working: call.working.clone(),
         })
     }
     fn cancel_tools(&self, session: &str, ids: &[Value]) {
@@ -614,6 +854,21 @@ impl Voice {
     ) -> Result<Value> {
         let permit = self.permit(id, call_id, name)?;
         self.invoke(rt, id, permit, name, args).await
+    }
+    /// The reply for a tool call that the webview passes to its provider. A
+    /// refusal carries a fixed reason, never a window title or a raw error.
+    #[cfg(feature = "desktop")]
+    pub(crate) async fn tool_reply(
+        &self,
+        rt: &Runtime,
+        id: &str,
+        call_id: &str,
+        name: &str,
+        args: Value,
+    ) -> Value {
+        self.tool(rt, id, call_id, name, args)
+            .await
+            .unwrap_or_else(|error| tool_error(name, &error))
     }
     async fn invoke(
         &self,
@@ -699,13 +954,13 @@ impl Voice {
                 crate::tools::client_tool_in_call(rt, name, args, Some(&permit.chat)).await
             }
         };
-        // Fish has a 90-second client tool deadline. Revoke pending input first.
+        let limit = tool_limit(rt.preferences().voice);
         let result = tokio::select! {biased;
             _=permit.cancel.cancelled()=>{
                 rt.event("voice",json!({"id":id,"type":"tool_cancelled","callId":permit.call_id,"name":name}));
                 bail!("Voice tool cancelled")
             },
-            response=timeout(Duration::from_secs(85),rt.interruptible(task))=>response.context("Voice tool timed out").and_then(|v|v)
+            response=timeout(limit,rt.interruptible(task))=>response.context(TOOL_TIMEOUT).and_then(|v|v)
         };
         rt.event(
             "voice",
@@ -768,6 +1023,10 @@ impl Voice {
             .collect();
         let owner = self.clone();
         let id = id.to_owned();
+        // Gemini withdraws a call itself. On Fish Realtime only Stop cancels
+        // one, and the model waits until every call has an output.
+        let answer_cancelled = rt.preferences().voice == Speech::FishRealtime;
+        let cancelled = || json!({"error":"The user cancelled this action."});
         tokio::spawn(async move {
             let mut responses = vec![];
             for (name, call_id, args, permit) in work {
@@ -775,25 +1034,21 @@ impl Voice {
                     return;
                 }
                 let response = match permit {
+                    Some(permit) if answer_cancelled && permit.cancel.is_cancelled() => cancelled(),
                     Some(permit) => {
                         if permit.cancel.is_cancelled() {
                             continue;
                         }
                         let cancel = permit.cancel.clone();
                         let answer = owner.invoke(&rt, &id, permit, &name, args).await;
-                        if cancel.is_cancelled() {
-                            continue;
+                        match (cancel.is_cancelled(), answer_cancelled) {
+                            (true, true) => cancelled(),
+                            (true, false) => continue,
+                            _ => answer.unwrap_or_else(|error| tool_error(&name, &error)),
                         }
-                        answer.unwrap_or_else(|error| {
-                            let message = access_error(&name, &error)
-                                .map_or("Tool stopped or unavailable", |issue| issue.1);
-                            json!({"error":message})
-                        })
                     }
                     None if name == STOP => json!({"stopped":true}),
-                    None if stops || stopped_response => {
-                        json!({"error":"The user cancelled this action."})
-                    }
+                    None if stops || stopped_response => cancelled(),
                     None => json!({"error":"This tool call was duplicate or invalid."}),
                 };
                 responses.push(json!({"id":call_id,"name":name,"response":response}));
@@ -804,7 +1059,8 @@ impl Voice {
                     return;
                 };
                 responses.retain(|v| {
-                    v["name"] == STOP
+                    answer_cancelled
+                        || v["name"] == STOP
                         || !v["id"]
                             .as_str()
                             .and_then(|key| call.seen.get(key))
@@ -845,6 +1101,7 @@ impl Voice {
             seen: HashMap::new(),
             chat: Arc::default(),
             ready: false,
+            working: Arc::default(),
         });
         Ok(Opening {
             voice: self,
@@ -950,6 +1207,9 @@ impl Voice {
                                     if started.elapsed() >= VOICE_MAX_DURATION {
                                         bail!(CALL_LIMIT);
                                     }
+                                    if owner.working(&session) {
+                                        last_activity = tokio::time::Instant::now();
+                                    }
                                     if last_activity.elapsed() >= VOICE_IDLE_TIMEOUT {
                                         bail!(IDLE_LIMIT);
                                     }
@@ -969,7 +1229,9 @@ impl Voice {
                                 packet = reader.next() => {
                                     let packet = packet.transpose()?;
                                     if packet.as_ref().is_none_or(|message| message.is_close()) {
-                                        let Some(handle) = checkpoint.take() else { break };
+                                        let Some(handle) = checkpoint.take() else {
+                                            bail!(gemini_closed(close_code(packet.as_ref())))
+                                        };
                                         owner.set_link(&session, false)?;
                                         rt.event("voice", json!({"type":"mode","mode":"reconnecting","id":session}));
                                         // Drop buffered samples on a leg change. Keep the same
@@ -1101,6 +1363,126 @@ mod tests {
         assert_eq!(receipt("run_desktop_task", &Err(private)), "stopped");
         let unsupported = anyhow::anyhow!("Screen capture unavailable");
         assert!(access_error("save_memory", &unsupported).is_none());
+    }
+
+    #[test]
+    fn every_known_stop_gives_the_model_a_fixed_reason() {
+        for (code, reason, messages) in STOP_REASONS {
+            for message in *messages {
+                let error = anyhow::anyhow!(*message);
+                assert_eq!(receipt("run_desktop_task", &Err(error)), *code);
+                let error = anyhow::anyhow!(*message);
+                assert_eq!(tool_error("run_desktop_task", &error)["error"], *reason);
+                let detail = anyhow::anyhow!("{message} Private Window Title");
+                let spoken = tool_error("run_desktop_task", &detail).to_string();
+                assert!(!spoken.contains("Private Window Title"), "{spoken}");
+            }
+        }
+        for (message, code) in [
+            (
+                "Several controls match. Name the row or section.",
+                "desktop_ambiguous",
+            ),
+            ("The task was paused and timed out.", "pause_timeout"),
+            (
+                "Missing or ambiguous control. Several controls share that label.",
+                "desktop_ambiguous",
+            ),
+            (
+                "Step limit reached after 12 actions. The goal is still unconfirmed.",
+                "step_limit",
+            ),
+        ] {
+            let error = anyhow::anyhow!(message);
+            assert_eq!(receipt("run_desktop_task", &Err(error)), code);
+        }
+    }
+
+    #[test]
+    fn a_provider_close_is_explained_and_never_reported_as_a_hangup() {
+        for (code, reason) in [
+            (Some(1008), GEMINI_REFUSED),
+            (Some(1011), GEMINI_TROUBLE),
+            (Some(1000), GEMINI_ENDED),
+            (None, GEMINI_ENDED),
+        ] {
+            let end = Err(anyhow::anyhow!(gemini_closed(code)));
+            assert_eq!(end_message(&end, "Gemini disconnected"), reason);
+        }
+        let end = Err(anyhow::anyhow!(fish_closed(Some(1000))));
+        assert_eq!(end_message(&end, "Fish Realtime disconnected"), FISH_ENDED);
+        assert!(END_REASONS.iter().all(|reason| *reason != "Call ended"));
+        let frame = tokio_tungstenite::tungstenite::protocol::CloseFrame {
+            code: 1011.into(),
+            reason: "private provider detail".into(),
+        };
+        assert_eq!(close_code(Some(&Message::Close(Some(frame)))), Some(1011));
+    }
+
+    #[test]
+    fn a_refused_google_connection_names_the_fix() {
+        use tokio_tungstenite::tungstenite::{http::Response, Error};
+        for (status, reason) in [
+            (403, GOOGLE_KEY),
+            (404, GOOGLE_MODEL),
+            (429, GOOGLE_QUOTA),
+            (503, GOOGLE_DOWN),
+        ] {
+            let reply = Response::builder().status(status).body(None).unwrap();
+            assert_eq!(google_refusal(&Error::Http(reply)), reason);
+        }
+        assert_eq!(google_refusal(&Error::ConnectionClosed), GOOGLE_OFFLINE);
+    }
+
+    #[test]
+    fn only_fish_live_uses_its_short_tool_deadline() {
+        assert!(tool_limit(Speech::Fish) < Duration::from_secs(90));
+        for service in [
+            Speech::FishRealtime,
+            Speech::Gemini,
+            Speech::Gemini4,
+            Speech::Duplex,
+        ] {
+            assert!(tool_limit(service) > Duration::from_secs(180));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_running_tool_keeps_the_call_active_until_it_ends() {
+        let lab = AudioLab::new();
+        let (id, _rx) = lab.connected();
+        assert!(!lab.voice.working(&id));
+        let permit = lab.voice.permit(&id, "work", "run_desktop_task").unwrap();
+        assert!(lab.voice.working(&id));
+        assert!(!lab.voice.working("another call"));
+        drop(permit);
+        assert!(!lab.voice.working(&id));
+    }
+
+    #[tokio::test]
+    async fn releasing_the_mic_between_legs_does_not_end_the_call() {
+        let lab = AudioLab::new();
+        let (id, mut sent) = lab.connected();
+        lab.voice.set_link(&id, false).unwrap();
+        for kind in ["audio", "end", "interrupt"] {
+            lab.voice.input(&id, kind, "").unwrap();
+        }
+        assert!(lab.voice.input(&id, "text", "hello").is_err());
+        assert!(sent.try_recv().is_err());
+    }
+
+    #[cfg(feature = "desktop")]
+    #[tokio::test]
+    async fn webview_transports_receive_the_same_reason_as_native_ones() {
+        let lab = AudioLab::new();
+        let (id, _rx) = lab.connected();
+        let args = json!({"question":"Can you view my screen?"});
+        let reply = lab
+            .voice
+            .tool_reply(&lab.runtime, &id, "look", "inspect_screen", args)
+            .await;
+        let reason = reply["error"].as_str().unwrap();
+        assert!(reason.contains("Read the active window"), "{reason}");
     }
 
     #[test]
@@ -1506,6 +1888,7 @@ mod tests {
             seen: HashMap::new(),
             chat: Arc::default(),
             ready: true,
+            working: Arc::default(),
         });
         let dir = tempfile::tempdir().unwrap();
         let (tx, mut rx) = mpsc::unbounded_channel();
@@ -1851,7 +2234,8 @@ mod tests {
         for _ in 0..2 {
             lab.voice.input(&id, "audio", "dGVzdA==").unwrap();
         }
-        assert!(lab.voice.input(&id, "audio", "dGVzdA==").is_err());
+        assert!(lab.voice.input(&id, "audio", "dGVzdA==").is_ok());
+        assert!(lab.voice.input(&id, "text", "hello").is_err());
         assert!(lab.voice.input(&id, "audio", &"a".repeat(16001)).is_err());
         assert!(lab.voice.input(&id, "bogus", "").is_err());
         assert!(lab

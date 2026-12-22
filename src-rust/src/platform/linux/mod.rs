@@ -523,8 +523,38 @@ pub(super) fn app_query(app: &str) -> Result<String> {
     Ok(name.to_owned())
 }
 
+/// An application Hover opened: the name the user gave, and what its window
+/// may call itself.
+#[derive(Debug, PartialEq, Eq)]
+struct Opened {
+    name: String,
+    id: String,
+    class: Option<String>,
+}
+static OPENED: Mutex<Option<Opened>> = Mutex::new(None);
+
+impl Opened {
+    fn new(name: &str, id: &str, text: &str) -> Self {
+        Self {
+            name: name.to_owned(),
+            id: id.to_owned(),
+            class: entry_field(text, "StartupWMClass=").map(str::to_owned),
+        }
+    }
+    /// Desktop entries tie a window to an application by its id or by
+    /// `StartupWMClass`. Names such as `Files` never appear on the window.
+    fn owns(&self, class: &str) -> bool {
+        !class.is_empty()
+            && (class.eq_ignore_ascii_case(&self.id)
+                || self
+                    .class
+                    .as_deref()
+                    .is_some_and(|c| class.eq_ignore_ascii_case(c)))
+    }
+}
+
 /// The desktop entry whose name or id matches, from the XDG data dirs.
-fn desktop_entry(app: &str) -> Option<String> {
+fn desktop_entry(app: &str) -> Option<Opened> {
     let home = std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
         .or_else(|| dirs::home_dir().map(|h| h.join(".local/share")));
@@ -565,19 +595,23 @@ fn desktop_entry(app: &str) -> Option<String> {
                 continue;
             }
             if entry_name(&text).is_some_and(|n| n.to_lowercase() == wanted) {
-                return Some(id.to_owned());
+                return Some(Opened::new(app, id, &text));
             }
-            by_id.get_or_insert_with(|| id.to_owned());
+            by_id.get_or_insert_with(|| Opened::new(app, id, &text));
         }
     }
     by_id
 }
 
 fn entry_name(text: &str) -> Option<&str> {
+    entry_field(text, "Name=")
+}
+
+fn entry_field<'a>(text: &'a str, key: &str) -> Option<&'a str> {
     text.lines()
         .skip_while(|l| l.trim() != "[Desktop Entry]")
         .take_while(|l| !l.starts_with('[') || l.trim() == "[Desktop Entry]")
-        .find_map(|l| l.strip_prefix("Name="))
+        .find_map(|l| l.strip_prefix(key))
         .map(str::trim)
 }
 
@@ -809,6 +843,28 @@ fn may_capture(f: &Frame) -> bool {
     !f.restricted
 }
 
+/// Why Hover stops at a window it could not read. A window that was read and
+/// holds a password field is reported as protected instead. This can follow
+/// an action, so it makes no claim about what was sent.
+fn unreadable(f: &Frame) -> Option<&'static str> {
+    if !f.restricted {
+        None
+    } else if f.source.contains("partial, restricted") {
+        Some("Hover could not finish reading this window, so it stopped. Try again once the window settles.")
+    } else if f.source.contains("unavailable, restricted") {
+        Some("This app is not sharing its controls with Hover, so Hover stopped. Check desktop accessibility, then restart the app.")
+    } else {
+        None
+    }
+}
+
+/// Keeps the picture and a fingerprint of it. A click on a spot chosen from
+/// the picture alone needs the fingerprint to prove nothing moved.
+fn keep_picture(f: &mut Frame, encoded: String) {
+    f.observe_visual(&encoded);
+    f.jpeg = encoded;
+}
+
 pub struct Native;
 
 impl Native {
@@ -828,9 +884,20 @@ impl Native {
             source: "Screen".into(),
             ..Default::default()
         };
-        let fields = apply_scan(&mut f, accessibility().map(|a| a.scan(&win)));
+        let mut scan = accessibility().map(|a| a.scan(&win));
+        // One control that disappears mid-scan makes the whole scan partial.
+        // Look once more, but not when the window was simply too large.
+        if matches!(&scan, Some(Ok(s)) if s.partial && !s.restricted)
+            && started.elapsed() < Duration::from_millis(600)
+        {
+            scan = accessibility().map(|a| a.scan(&win));
+        }
+        let fields = apply_scan(&mut f, scan);
         f.clocks.ax_scan = elapsed(started);
         ensure!(!private_frame(&f), "Incognito or private window excluded");
+        if let Some(reason) = unreadable(&f) {
+            bail!(reason);
+        }
         if may_capture(&f) && pixels && HOST.screen_capture() {
             let start = Instant::now();
             let h = hypr()?;
@@ -841,7 +908,7 @@ impl Native {
                     Ok(picture)
                 }) {
                 Ok(picture) => {
-                    f.jpeg = capture::jpeg(&picture)?;
+                    keep_picture(&mut f, capture::jpeg(&picture)?);
                 }
                 Err(e) if f.targets.is_empty() => return Err(e),
                 Err(_) => f.source.push_str(" (pixels withheld)"),
@@ -1021,12 +1088,16 @@ impl DesktopDriver for Native {
         let name = app_query(app)?;
         // Only applications with a desktop entry. A bare program on PATH
         // could be `poweroff`, which acts the moment it starts.
-        let id = desktop_entry(&name).context("That application is not installed")?;
+        let entry = desktop_entry(&name).context("That application is not installed")?;
         let launcher = on_path("gtk-launch")
             .context("Opening applications on Linux needs gtk-launch from GTK 3")?;
         let mut command = Command::new(launcher);
-        command.arg(id);
-        spawn_detached(command)
+        command.arg(&entry.id);
+        spawn_detached(command)?;
+        if let Ok(mut opened) = OPENED.lock() {
+            *opened = Some(entry);
+        }
+        Ok(())
     }
     fn dispatch(&self, w: &WindowInfo, a: &Action, l: &Interlock, t: u64) -> Result<()> {
         let h = hypr()?;
@@ -1217,13 +1288,23 @@ impl Native {
         } else {
             String::new()
         };
+        // Password managers keep the name that privacy checks look for.
+        let opened = OPENED
+            .lock()
+            .ok()
+            .and_then(|o| {
+                o.as_ref()
+                    .filter(|o| o.owns(&front.class))
+                    .map(|o| o.name.clone())
+            })
+            .filter(|_| !browser && !crate::guard::vault_window(&win));
         Ok(LaunchInfo {
             title: if read {
                 win.title.clone()
             } else {
                 String::new()
             },
-            app: win.app,
+            app: opened.unwrap_or(win.app),
             pid: win.pid,
             document,
             window: 0,
@@ -1303,6 +1384,64 @@ mod tests {
         assert!(!matches_entry(hidden, "files", "files"));
         let link = "[Desktop Entry]\nType=Link\nName=Files\n";
         assert!(!matches_entry(link, "files", "files"));
+    }
+
+    #[test]
+    fn a_window_is_known_by_the_name_its_application_was_opened_with() {
+        let files = "[Desktop Entry]\nType=Application\nName=Files\n";
+        let opened = Opened::new("Files", "org.gnome.Nautilus", files);
+        assert!(opened.owns("org.gnome.Nautilus"));
+        assert!(opened.owns("org.gnome.nautilus"));
+        assert!(!opened.owns("Files") && !opened.owns(""));
+        let code = "[Desktop Entry]\nType=Application\nName=Visual Studio Code\nStartupWMClass=Code\n[Desktop Action new]\nStartupWMClass=other\n";
+        let opened = Opened::new("Visual Studio Code", "code-stable", code);
+        assert!(opened.owns("code") && opened.owns("code-stable"));
+        assert!(!opened.owns("other") && !opened.owns("codium"));
+    }
+
+    #[test]
+    fn a_picture_only_target_can_be_matched_again() {
+        let picture = capture::Picture {
+            rgb: vec![9; 12],
+            width: 2,
+            height: 2,
+        };
+        let look = |picture: &capture::Picture| {
+            let mut f = Frame::default();
+            keep_picture(&mut f, capture::jpeg(picture).unwrap());
+            f
+        };
+        let (first, again) = (look(&picture), look(&picture));
+        assert!(!first.jpeg.is_empty() && first.matches_visual(&again));
+        let changed = look(&capture::Picture {
+            rgb: vec![200; 12],
+            ..picture
+        });
+        assert!(!first.matches_visual(&changed));
+    }
+
+    #[test]
+    fn an_unreadable_window_is_not_called_protected() {
+        let partial = atspi::Scan {
+            partial: true,
+            ..Default::default()
+        };
+        let password = atspi::Scan {
+            restricted: true,
+            ..Default::default()
+        };
+        let after = |scan| {
+            let mut f = Frame::default();
+            apply_scan(&mut f, scan);
+            assert!(f.restricted, "still blocked");
+            unreadable(&f)
+        };
+        assert!(after(Some(Ok(partial))).unwrap().contains("finish reading"));
+        assert!(after(None).unwrap().contains("not sharing its controls"));
+        assert!(after(Some(Err(anyhow::anyhow!("no window")))).is_some());
+        // A real password field keeps the engine's own message.
+        assert_eq!(after(Some(Ok(password))), None);
+        assert_eq!(unreadable(&Frame::default()), None);
     }
 
     #[test]

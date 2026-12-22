@@ -114,42 +114,51 @@ pub enum DirectShortcut {
 }
 /// Safe, non-destructive keyboard and scroll procedures that never need an LLM round-trip.
 pub fn direct_shortcut(input: &str) -> Option<DirectShortcut> {
-    let q = command(input).to_ascii_lowercase();
+    let q = crate::utterance::tail(command(input)).to_ascii_lowercase();
     match q.as_str() {
-        "scroll down" | "page down" => Some(DirectShortcut::Scroll {
-            lines: -6,
-            label: "Scrolled down",
-        }),
+        "scroll down" | "page down" | "scroll down a bit" | "scroll down a little" => {
+            Some(DirectShortcut::Scroll {
+                lines: -6,
+                label: "Scrolled down",
+            })
+        }
         "scroll down more" | "scroll down a lot" | "scroll further down" => {
             Some(DirectShortcut::Scroll {
                 lines: -12,
                 label: "Scrolled further down",
             })
         }
-        "scroll up" | "page up" => Some(DirectShortcut::Scroll {
-            lines: 6,
-            label: "Scrolled up",
-        }),
+        "scroll up" | "page up" | "scroll up a bit" | "scroll up a little" => {
+            Some(DirectShortcut::Scroll {
+                lines: 6,
+                label: "Scrolled up",
+            })
+        }
         "scroll up more" | "scroll up a lot" => Some(DirectShortcut::Scroll {
             lines: 12,
             label: "Scrolled further up",
         }),
         "refresh" | "reload" | "refresh page" | "reload page" | "refresh this page"
-        | "reload this page" => Some(DirectShortcut::Key {
+        | "reload this page" | "refresh the page" | "reload the page" | "refresh this tab"
+        | "refresh the tab" => Some(DirectShortcut::Key {
             key: "reload",
             label: "Reloaded the page",
             browser_only: true,
         }),
-        "go back" | "browser back" | "back a page" => Some(DirectShortcut::Key {
-            key: "back",
-            label: "Navigated back",
-            browser_only: true,
-        }),
-        "go forward" | "browser forward" | "forward a page" => Some(DirectShortcut::Key {
-            key: "forward",
-            label: "Navigated forward",
-            browser_only: true,
-        }),
+        "go back" | "browser back" | "back a page" | "go back a page" | "go back one page" => {
+            Some(DirectShortcut::Key {
+                key: "back",
+                label: "Navigated back",
+                browser_only: true,
+            })
+        }
+        "go forward" | "browser forward" | "forward a page" | "go forward a page" => {
+            Some(DirectShortcut::Key {
+                key: "forward",
+                label: "Navigated forward",
+                browser_only: true,
+            })
+        }
         "new tab" | "open a new tab" | "open new tab" => Some(DirectShortcut::Key {
             key: "new_tab",
             label: "Opened a new tab",

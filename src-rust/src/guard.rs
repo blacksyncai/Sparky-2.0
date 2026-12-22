@@ -476,8 +476,19 @@ pub fn judge_with(
 const ACTIVE: u64 = 1;
 const PAUSED: u64 = 2;
 const REVIEW: u64 = 3;
+/// A hand resting on the mouse moves it a few pixels. A pointer that travels
+/// this far, without a rest in between, is the user taking over.
+const TAKEOVER_DISTANCE: f64 = 6.;
+const TWITCH_REST_MS: u64 = 400;
+#[derive(Default)]
+struct Drift {
+    x: f64,
+    y: f64,
+    last: u64,
+}
 #[derive(Default)]
 pub struct Interlock {
+    drift: Mutex<Drift>,
     word: AtomicU64,
     no_pointer_input: AtomicU64,
     last_escape: AtomicU64,
@@ -521,6 +532,7 @@ impl Interlock {
             })
             .ok()
             .map(|v| ((v & !3) + 4) | ACTIVE);
+        self.rest();
         if ticket.is_some() {
             self.wake();
         }
@@ -555,6 +567,7 @@ impl Interlock {
         self.transition(t, t | REVIEW)
     }
     pub fn approved(&self, t: u64) -> bool {
+        self.rest();
         self.transition(t | REVIEW, t)
     }
     pub fn finish(&self, t: u64) {
@@ -584,6 +597,7 @@ impl Interlock {
         }
     }
     pub fn resume(&self, t: u64) -> bool {
+        self.rest();
         self.transition((t & !3) | PAUSED, t)
     }
     /// Only when the rest of the task cannot click, type or act on a
@@ -606,21 +620,86 @@ impl Interlock {
         }
         self.pause()
     }
+    /// Measure movement from here: the click that started, approved or
+    /// resumed a task is not a takeover.
+    fn rest(&self) {
+        if let Ok(mut drift) = self.drift.lock() {
+            *drift = Drift::default();
+        }
+    }
+    /// The pointer moved by this much with no button held. Only movement has
+    /// a tolerance. Buttons, dragging, scrolling and keys use `input`.
+    pub fn moved(&self, dx: f64, dy: f64, time_ms: u64) {
+        let far = match self.drift.lock() {
+            Ok(mut drift) => {
+                if time_ms.saturating_sub(drift.last) > TWITCH_REST_MS {
+                    *drift = Drift::default();
+                }
+                drift.x += dx;
+                drift.y += dy;
+                drift.last = time_ms;
+                let distance = drift.x.hypot(drift.y);
+                // An unreadable distance counts as movement.
+                distance.is_nan() || distance >= TAKEOVER_DISTANCE
+            }
+            Err(_) => true,
+        };
+        if far {
+            self.input(false, time_ms);
+        }
+    }
+    pub fn pointer(&self, dx: f64, dy: f64) {
+        self.moved(dx, dy, Self::clock());
+    }
+    fn clock() -> u64 {
+        static START: LazyLock<Instant> = LazyLock::new(Instant::now);
+        (START.elapsed() + Duration::from_millis(1)).as_millis() as u64
+    }
     pub fn emergencies(&self) -> u64 {
         self.emergencies.load(Ordering::SeqCst)
     }
     pub fn event(&self, esc: bool) {
-        static START: LazyLock<Instant> = LazyLock::new(Instant::now);
-        self.input(
-            esc,
-            (START.elapsed() + Duration::from_millis(1)).as_millis() as u64,
-        );
+        self.input(esc, Self::clock());
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_twitch_is_ignored_and_a_real_move_or_any_press_still_pauses() {
+        let lock = Interlock::default();
+        let t = lock.begin().unwrap();
+        // A resting hand, back and forth, and small bumps far apart.
+        for (i, dx) in [1., -1., 2., -2., 3., -2.].into_iter().enumerate() {
+            lock.moved(dx, 1. - i as f64 % 2. * 2., 10 + i as u64 * 20);
+        }
+        for i in 0..5 {
+            lock.moved(4., 0., 1000 + i * 500);
+        }
+        assert!(lock.live(t));
+        // A slow, steady move adds up.
+        for i in 0..6 {
+            lock.moved(1., 0., 5000 + i * 100);
+        }
+        assert_eq!(lock.state(), "paused");
+        // Moving on after Resume or approval is measured from that click.
+        assert!(lock.resume(t));
+        lock.moved(3., 0., 5650);
+        assert!(lock.live(t));
+        assert!(lock.reviewing(t) && lock.approved(t));
+        lock.moved(4., 0., 5700);
+        assert!(lock.live(t));
+        lock.moved(20., 0., 5720);
+        assert_eq!(lock.state(), "paused");
+        assert!(lock.resume(t));
+        lock.input(false, 5730);
+        assert_eq!(lock.state(), "paused");
+        assert!(lock.resume(t));
+        lock.moved(f64::NAN, 0., 5740);
+        assert_eq!(lock.state(), "paused");
+    }
 
     #[test]
     fn passive_work_can_finish_while_typing_but_still_stops_on_escape() {

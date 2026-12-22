@@ -12,9 +12,70 @@ use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
+    future::Future,
     sync::Mutex,
     time::{Duration, Instant},
 };
+
+/// What the chosen execution model still needs, in plain words, or nothing.
+/// The bar shows this instead of "Ready" until the model can run.
+pub(crate) fn needs(p: &Prefs, k: &Keys) -> String {
+    let key = |service: &str, name: &str| {
+        if k.present(service) {
+            String::new()
+        } else if k.blocked(service) {
+            format!("Hover could not read the saved {name} key. Allow access in your system credential store, then press Refresh in Connections")
+        } else {
+            let article = if name == "Google" { "a" } else { "an" };
+            format!("Add {article} {name} API key, or choose another model in Connections")
+        }
+    };
+    let missing = |name: &str| providers::executable(name).is_none();
+    match p.vessel {
+        Vessel::Gemini | Vessel::Carbon => key("google", "Google"),
+        Vessel::Openai => key("openai", "OpenAI"),
+        Vessel::Anthropic => key("anthropic", "Anthropic"),
+        Vessel::Codex if missing("codex") => {
+            "Install the Codex command line tool, or choose another model in Connections".into()
+        }
+        Vessel::Claude if missing("claude") => {
+            "Install Claude Code, or choose another model in Connections".into()
+        }
+        // Another gateway may not ask for a key. OpenRouter always does.
+        Vessel::Compatible
+            if settings::api_base(&p.compatible_url, false, p.compatible_protocol)
+                .is_ok_and(|b| b == settings::ROUTER_BASE && k.compatible_key(&b).is_none()) =>
+        {
+            key("compatible", "OpenRouter")
+        }
+        Vessel::Local
+            if settings::api_base(&p.local_url, true, p.local_protocol)
+                .is_ok_and(|b| !crate::endpoint::listening(&b)) =>
+        {
+            format!(
+                "No model server is running at {}. Start it, or choose another model in Connections",
+                p.local_url
+            )
+        }
+        _ => String::new(),
+    }
+}
+/// The execution model a saved key can run.
+fn vessel_for(service: &str) -> Option<Vessel> {
+    Some(match service {
+        "google" => Vessel::Gemini,
+        "openai" => Vessel::Openai,
+        "anthropic" => Vessel::Anthropic,
+        "compatible" => Vessel::Compatible,
+        _ => return None,
+    })
+}
+/// Confirm nothing is using the connection, then wait for the browser without
+/// holding it. A forgotten sign-in must not block every other request.
+async fn sign_in(rt: &Runtime, flow: impl Future<Output = Result<()>>) -> Result<()> {
+    drop(rt.edit()?);
+    flow.await
+}
 
 pub struct Connections {
     login: LoginManager,
@@ -94,6 +155,28 @@ impl Connections {
         rt.event("settings", rt.snapshot());
         Ok(())
     }
+    /// Use a service that was just connected, but only when the current model
+    /// cannot run and cloud services are allowed. A model that works is never
+    /// replaced. The caller holds the settings lock. Returns what to tell the user.
+    fn adopt(&self, rt: &Runtime, next: Prefs) -> Option<String> {
+        let now = rt.preferences();
+        let keys = rt.secrets();
+        if now.local_only
+            || now.vessel == next.vessel
+            || needs(&now, &keys).is_empty()
+            || !needs(&next, &keys).is_empty()
+        {
+            return None;
+        }
+        let message = format!(
+            "Hover now uses {}, because {} was not ready. You can change this in Connections.",
+            next.executor(),
+            now.executor()
+        );
+        self.write(rt, next).ok()?;
+        rt.event("notice", json!({"message":message,"error":false}));
+        Some(message)
+    }
     fn draft(&self, rt: &Runtime, data: &Value) -> Result<Prefs> {
         let p: Prefs = if let Some(draft) = data.get("draft") {
             serde_json::from_value(draft.clone()).context("Invalid connection settings")?
@@ -162,6 +245,16 @@ impl Connections {
                 self.invalidate_caches();
                 rt.clear_chat();
                 rt.event("settings", rt.snapshot());
+                let connected = (op == "key")
+                    .then(|| arg("name").ok())
+                    .flatten()
+                    .filter(|name| rt.secrets().present(name))
+                    .and_then(vessel_for);
+                if let Some(vessel) = connected {
+                    if let Some(notice) = self.adopt(rt, Prefs { vessel, ..p }) {
+                        return Ok(json!({"ok":true,"notice":notice}));
+                    }
+                }
             }
             "local_key" => {
                 // The explicit test runs against the saved address only. A
@@ -277,7 +370,6 @@ impl Connections {
                 )?;
             }
             "login" => {
-                let _guard = rt.edit()?;
                 self.invalidate_caches();
                 let active = rt.preferences();
                 active.require_network()?;
@@ -285,9 +377,27 @@ impl Connections {
                 p.require_network()?;
                 let name = arg("name")?;
                 ensure!(name != "gws" || active.workspace, "Turn on Workspace first");
-                self.login
-                    .login(arg("id")?, Account::from_prefs(name, &p)?, &rt.secrets())
-                    .await?;
+                let keys = rt.secrets();
+                let account = Account::from_prefs(name, &p)?;
+                sign_in(rt, self.login.login(arg("id")?, account, &keys)).await?;
+                self.invalidate_caches();
+                // A task may have started meanwhile. Then leave the model alone.
+                if let Ok(_guard) = rt.edit() {
+                    let mut next = rt.preferences();
+                    next.vessel = if name == "codex" {
+                        next.codex_profile = p.codex_profile;
+                        Vessel::Codex
+                    } else {
+                        next.claude_profile = p.claude_profile;
+                        next.claude_use_token = false;
+                        Vessel::Claude
+                    };
+                    if name != "gws" {
+                        if let Some(notice) = self.adopt(rt, next) {
+                            return Ok(json!({"ok":true,"notice":notice}));
+                        }
+                    }
+                }
             }
             "setup_guide" => accounts::setup_guide(arg("name")?)?,
             "test_provider" | "list_models" => {
@@ -356,6 +466,121 @@ fn ready(s: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::{Arc, Mutex as Lock};
+
+    type Events = Arc<Lock<Vec<(String, Value)>>>;
+    fn runtime(dir: &std::path::Path, p: Prefs, k: Keys) -> (Runtime, Events) {
+        let events = Events::default();
+        let sink = events.clone();
+        let rt = Runtime::new(
+            dir.into(),
+            Arc::new(crate::platform::Native),
+            k,
+            p,
+            Arc::new(crate::engine::Network),
+            Arc::new(move |name, v| sink.lock().unwrap().push((name.into(), v))),
+        )
+        .unwrap();
+        (rt, events)
+    }
+    fn stranded() -> Prefs {
+        Prefs {
+            vessel: Vessel::Local,
+            // A reserved port no model server uses.
+            local_url: "http://127.0.0.1:1/v1".into(),
+            ..Default::default()
+        }
+    }
+    #[test]
+    fn a_model_that_cannot_run_is_never_reported_ready() {
+        let dir = tempfile::tempdir().unwrap();
+        let (rt, _) = runtime(dir.path(), stranded(), Keys::default());
+        let shown = rt.snapshot()["needs"].as_str().unwrap().to_owned();
+        assert!(shown.contains("No model server is running"), "{shown}");
+
+        let up = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let ready = Prefs {
+            local_url: format!("http://127.0.0.1:{}/v1", up.local_addr().unwrap().port()),
+            ..stranded()
+        };
+        assert_eq!(needs(&ready, &Keys::default()), "");
+
+        let router = Prefs {
+            vessel: Vessel::Compatible,
+            ..Default::default()
+        };
+        assert!(needs(&router, &Keys::default()).contains("OpenRouter"));
+        assert_eq!(needs(&router, &Keys::with("openrouter")), "");
+        let gemini = Prefs::default();
+        assert!(needs(&gemini, &Keys::default()).starts_with("Add a Google API key"));
+        assert!(needs(&gemini, &Keys::with_blocked("google")).contains("could not read"));
+        assert_eq!(needs(&gemini, &Keys::with("google")), "");
+    }
+    #[test]
+    fn a_new_connection_replaces_only_a_model_that_cannot_run() {
+        let panel = Connections::new(false);
+        let gemini = |p: &Prefs| Prefs {
+            vessel: Vessel::Gemini,
+            ..p.clone()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let start = stranded();
+        let (rt, events) = runtime(dir.path(), start.clone(), Keys::with("google"));
+        let notice = panel.adopt(&rt, gemini(&start)).unwrap();
+        assert_eq!(rt.preferences().vessel, Vessel::Gemini);
+        assert!(notice.contains("now uses Gemini 4 Neon") && notice.contains("was not ready"));
+        assert!(events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(name, v)| name == "notice" && v["message"] == notice.as_str()));
+
+        // A working choice, Device only, and an unusable replacement all stay put.
+        let up = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let working = Prefs {
+            local_url: format!("http://127.0.0.1:{}/v1", up.local_addr().unwrap().port()),
+            ..stranded()
+        };
+        let offline = Prefs {
+            local_only: true,
+            reflex: false,
+            voice: settings::Speech::Text,
+            ..stranded()
+        };
+        for (p, keys) in [
+            (working, Keys::with("google")),
+            (offline, Keys::with("google")),
+            (stranded(), Keys::default()),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let (rt, events) = runtime(dir.path(), p.clone(), keys);
+            assert!(panel.adopt(&rt, gemini(&p)).is_none());
+            assert_eq!(rt.preferences(), p);
+            assert!(events.lock().unwrap().is_empty());
+        }
+    }
+    #[tokio::test]
+    async fn a_pending_sign_in_does_not_block_other_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let (rt, _) = runtime(dir.path(), Prefs::default(), Keys::default());
+        let (open, waiting) = (tokio::sync::Notify::new(), tokio::sync::Notify::new());
+        let flow = async {
+            waiting.notify_one();
+            open.notified().await;
+            Ok(())
+        };
+        let other = async {
+            waiting.notified().await;
+            assert!(rt.session().is_ok());
+            assert!(rt.edit().is_ok());
+            open.notify_one();
+        };
+        let (done, ()) = tokio::join!(sign_in(&rt, flow), other);
+        done.unwrap();
+        // It still cannot begin while a task or call is running.
+        let _busy = rt.session().unwrap();
+        assert!(sign_in(&rt, async { Ok(()) }).await.is_err());
+    }
     #[test]
     fn check_is_a_positive_reply() {
         for s in ["READY", "Ready.", " ready! \n"] {

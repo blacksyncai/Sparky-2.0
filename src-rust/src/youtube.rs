@@ -31,7 +31,7 @@ impl Video {
 
 static FIRST: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-    r"(?i)^(?:(?:go (?:on|to|onto)|open(?: up)?|visit|navigate to|head to|launch|use|search(?: on)?|find on|look (?:on|up on)) )?you ?tube(?:\.com)?\b[,: ]*(?:(?:and )?(?:search(?: for)?|look (?:up|for)|find(?: me)?|show me|play|watch|pull up|open|for) )?(.+)$"
+    r"(?i)^(?:(?:go (?:on|to|onto)|open(?: up)?|visit|navigate to|head to|launch|use|(?P<lead>search(?: on)?|find on|look (?:on|up on))) )?you ?tube(?:\.com)?\b[,: ]*(?P<verb>(?:and )?(?:search(?: for)?|look (?:up|for)|find(?: me)?|show me|play|watch|pull up|open|for) )?(?P<terms>.+)$"
 ).unwrap()
 });
 static LAST: LazyLock<Regex> = LazyLock::new(|| {
@@ -61,14 +61,33 @@ static LATEST_INLINE: LazyLock<Regex> = LazyLock::new(|| {
 ).unwrap()
 });
 
+/// Words after a site name that carry on with a task or describe the site,
+/// as in "open YouTube in a new tab" or "YouTube is not loading". Without a
+/// search verb they are never a search.
+pub(crate) fn continues_a_task(text: &str) -> bool {
+    static REST: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)^[\s,]*(?:and|then|in|on|with|is|isn['’]t|not|won['’]t|doesn['’]t|has|keeps|please)\b")
+            .unwrap()
+    });
+    REST.is_match(text)
+}
+
 impl VideoQuery {
     pub fn parse(text: &str) -> Option<Self> {
         let q = text.trim().trim_end_matches(['.', '!', '?']);
-        let matches = FIRST
-            .captures(q)
+        let first = FIRST.captures(q).filter(|m| {
+            m.name("lead").is_some() || m.name("verb").is_some() || !continues_a_task(&m["terms"])
+        });
+        let matches = first
             .or_else(|| LAST.captures(q))
             .or_else(|| LATEST_INLINE.captures(q))?;
-        let query = matches[1].trim().trim_matches(['"', '“', '”']).trim();
+        let query = matches
+            .name("terms")
+            .or_else(|| matches.get(1))?
+            .as_str()
+            .trim()
+            .trim_matches(['"', '“', '”'])
+            .trim();
         if query.is_empty()
             || query.len() > 480
             || query.contains(['\n', '\r'])

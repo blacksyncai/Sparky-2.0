@@ -197,7 +197,9 @@ async fn connect(rt: &Runtime, interaction: &Interaction) -> Result<Socket> {
     let mut req = URL.into_client_request()?;
     req.headers_mut()
         .insert("x-goog-api-key", rt.secrets().need("google")?.parse()?);
-    let (mut ws, _) = crate::voice::dial::open(req).await?;
+    let (mut ws, _) = crate::voice::dial::open(req)
+        .await
+        .map_err(|error| anyhow::anyhow!(crate::voice::google_refusal(&error)))?;
     send(
         &mut ws,
         json!({"event_type":"interaction.connect","id":interaction.provider_id}),
@@ -350,7 +352,7 @@ impl Voice {
         }
         let socket = tokio::select! {biased;
             _=life.cancelled()=>bail!("Call was cancelled"),
-            result=timeout(Duration::from_secs(9),connect(&rt,&interaction))=>result.context("Gemini audio timed out")?.map_err(|_|anyhow::anyhow!("Gemini audio connection failed"))?
+            result=timeout(Duration::from_secs(9),connect(&rt,&interaction))=>result.context("Gemini audio timed out")?.map_err(|error|anyhow::anyhow!(crate::voice::own_reason(&error).unwrap_or("Gemini audio connection failed")))?
         };
         let (pipe, replies) = Pipe::new();
         interaction

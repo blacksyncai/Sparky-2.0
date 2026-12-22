@@ -32,7 +32,51 @@ static AXError fixtureAttribute(AXUIElementRef el, CFStringRef key, CFTypeRef *v
     *value = CFBridgingRetain(result);
     return kAXErrorSuccess;
 }
+// The real call reports a missing attribute and a silent application
+// differently. An entry named "error" stands for the second.
+static int batches;
+static AXError fixtureAttributes(AXUIElementRef el, CFArrayRef keys, AXCopyMultipleAttributeOptions options,
+                                 CFArrayRef *values) {
+    (void)options;
+    batches++;
+    NSDictionary *attrs = (__bridge NSDictionary *)el;
+    if ([attrs[@"error"] isEqual:@"always"]) return kAXErrorCannotComplete;
+    if ([attrs[@"error"] isEqual:@"once"]) {
+        [(NSMutableDictionary *)attrs removeObjectForKey:@"error"];
+        return kAXErrorCannotComplete;
+    }
+    NSMutableArray *found = [NSMutableArray array];
+    for (NSString *key in (__bridge NSArray *)keys) {
+        AXError missing = [attrs[@"silent"] isEqual:key] ? kAXErrorCannotComplete : kAXErrorNoValue;
+        [found addObject:attrs[key] ?: CFBridgingRelease(AXValueCreate(kAXValueAXErrorType, &missing))];
+    }
+    *values = CFBridgingRetain(found);
+    return kAXErrorSuccess;
+}
+static AXError setResult = kAXErrorSuccess;
+static int sets;
+static AXError fixtureSet(AXUIElementRef el, CFStringRef key, CFTypeRef value) {
+    (void)el; (void)key; (void)value;
+    sets++;
+    return setResult;
+}
+static NSDictionary *currentApp;
+static AXUIElementRef fixtureApp(pid_t pid) {
+    (void)pid;
+    return (AXUIElementRef)CFBridgingRetain(currentApp);
+}
+static AXUIElementRef fixtureSystem(void) { return (AXUIElementRef)CFBridgingRetain(@{@"system": @YES}); }
+static float defaultTimeout;
+static AXError fixtureTimeout(AXUIElementRef el, float seconds) {
+    if (((__bridge NSDictionary *)el)[@"system"]) defaultTimeout = seconds;
+    return kAXErrorSuccess;
+}
 #define AXUIElementCopyAttributeValue fixtureAttribute
+#define AXUIElementCopyMultipleAttributeValues fixtureAttributes
+#define AXUIElementSetAttributeValue fixtureSet
+#define AXUIElementCreateApplication fixtureApp
+#define AXUIElementCreateSystemWide fixtureSystem
+#define AXUIElementSetMessagingTimeout fixtureTimeout
 #define AXIsProcessTrusted() accessibilityGranted
 #define CGPreflightListenEventAccess() inputGranted
 #define CGPreflightScreenCaptureAccess() false
@@ -44,6 +88,31 @@ static AXError fixtureAttribute(AXUIElementRef el, CFStringRef key, CFTypeRef *v
 static void pauseTask(bool escape) {
     assert(!escape && !rd_listening() && !rd_drive_ready());
     pauses++;
+}
+
+static double movedX, movedY;
+static int presses;
+static void onMove(double dx, double dy) { movedX += dx; movedY += dy; }
+static void onPress(bool escape) { (void)escape; presses++; }
+// Only plain movement is measured. Every other kind of input reports at once.
+static void checkMovement(void) {
+    inputHandler = onPress;
+    rd_on_move(onMove);
+    CGEventType kinds[] = {kCGEventMouseMoved, kCGEventLeftMouseDown, kCGEventRightMouseDown,
+                           kCGEventLeftMouseDragged, kCGEventOtherMouseDown};
+    for (int i = 0; i < 5; i++) {
+        CGEventRef e = CGEventCreateMouseEvent(NULL, kinds[i], CGPointMake(9, 9), kCGMouseButtonLeft);
+        CGEventSetIntegerValueField(e, kCGMouseEventDeltaX, 3);
+        CGEventSetIntegerValueField(e, kCGMouseEventDeltaY, -2);
+        receive(NULL, kinds[i], e, NULL);
+        CFRelease(e);
+        assert(movedX == 3 && movedY == -2 && presses == i);
+    }
+    rd_on_move(NULL);
+    CGEventRef e = CGEventCreateMouseEvent(NULL, kCGEventMouseMoved, CGPointZero, kCGMouseButtonLeft);
+    receive(NULL, kCGEventMouseMoved, e, NULL);
+    CFRelease(e);
+    assert(presses == 5);
 }
 
 static void attachAndLose(bool disable, bool fail) {
@@ -88,8 +157,31 @@ static void checkWindows(void) {
     [controls addObject:@{@"AXRole": @"AXButton", @"AXDescription": @"Incognito"}];
     assert(browserWindowIsPrivate(win));
     [controls removeLastObject];
-    while (controls.count < 512) [controls addObject:@{@"AXRole": @"AXButton"}];
+    // A long bookmarks bar or tab strip is read in full, not refused unread.
+    while (controls.count < 600) [controls addObject:@{@"AXRole": @"AXButton"}];
+    batches = 0;
+    assert(windowPrivacy(win) == RDPrivacyNormal && batches == 601);
+    [controls addObject:@{@"AXRole": @"AXButton", @"AXHelp": @"Leave Incognito"}];
+    assert(windowPrivacy(win) == RDPrivacyPrivate);
+    [controls removeLastObject];
+    // A control that vanished is read again. One that never answers still blocks.
+    [controls addObject:[@{@"AXRole": @"AXButton", @"error": @"once"} mutableCopy]];
+    assert(windowPrivacy(win) == RDPrivacyNormal);
+    for (NSDictionary *silent in @[@{@"AXRole": @"AXButton", @"error": @"always"}, @{@"AXTitle": @"No role"},
+                                   @{@"AXRole": @"AXButton", @"silent": @"AXTitle"},
+                                   @{@"AXRole": @"AXGroup", @"silent": @"AXChildren"}]) {
+        [controls replaceObjectAtIndex:controls.count - 1 withObject:silent];
+        assert(windowPrivacy(win) == RDPrivacyUnknown && browserWindowIsPrivate(win));
+        // An unread control never hides a private label that was read.
+        [controls addObject:@{@"AXRole": @"AXButton", @"AXTitle": @"Incognito"}];
+        assert(windowPrivacy(win) == RDPrivacyPrivate);
+        [controls removeLastObject];
+    }
+    [controls removeLastObject];
+    // More than one request can verify is never assumed to be normal.
+    while (controls.count < 4096) [controls addObject:@{@"AXRole": @"AXButton"}];
     assert(browserWindowIsPrivate(win));
+    [controls removeObjectsInRange:NSMakeRange(150, controls.count - 150)];
     NSMutableArray *windows = [NSMutableArray arrayWithObject:window];
     NSDictionary *app = @{@"AXWindows": windows};
     AXUIElementRef owner = (__bridge AXUIElementRef)app;
@@ -99,12 +191,177 @@ static void checkWindows(void) {
     assert(!standardWindowForBounds(owner, other));
     [windows addObject:window];
     assert(!standardWindowForBounds(owner, front));
+
+    // Two normal windows of one size are both verified. A private or an
+    // unreadable twin still blocks, in either order.
+    CGRect frame = (CGRect){pos, size};
+    assert(privacyForBounds(owner, frame) == RDPrivacyNormal);
+    assert(privacyForBounds(owner, CGRectMake(600, 100, 400, 300)) == RDPrivacyUnknown);
+    assert(privacyForBounds(owner, CGRectZero) == RDPrivacyUnknown);
+    NSMutableDictionary *twin = [window mutableCopy];
+    twin[@"AXChildren"] = @[@{@"AXRole": @"AXButton", @"AXTitle": @"Incognito"}];
+    for (NSUInteger at = 0; at < 2; at++) {
+        [windows insertObject:twin atIndex:at];
+        assert(privacyForBounds(owner, frame) == RDPrivacyPrivate);
+        [windows replaceObjectAtIndex:at withObject:@{@"error": @"always"}];
+        assert(privacyForBounds(owner, frame) == RDPrivacyUnknown);
+        [windows removeObjectAtIndex:at];
+    }
+    assert(privacyForBounds((__bridge AXUIElementRef)@{}, frame) == RDPrivacyUnknown);
+    accessibilityGranted = true;
+    currentApp = app;
+    assert(rd_window_private(1, pos.x, pos.y, size.width, size.height) == RDPrivacyNormal);
+    assert(rd_window_private(1, 600, 100, 400, 300) == RDPrivacyUnknown);
+    assert(defaultTimeout > 0 && defaultTimeout < 1);
+    accessibilityGranted = false;
+    assert(rd_window_private(1, pos.x, pos.y, size.width, size.height) == RDPrivacyUnknown);
+}
+
+static NSDictionary *listed(int number, int pid, CGRect r) {
+    return @{(id)kCGWindowNumber: @(number), (id)kCGWindowOwnerPID: @(pid), (id)kCGWindowLayer: @0,
+             (id)kCGWindowAlpha: @1, (id)kCGWindowOwnerName: @"Browser",
+             (id)kCGWindowBounds: CFBridgingRelease(CGRectCreateDictionaryRepresentation(r))};
+}
+static void checkSuggestions(void) {
+    pid_t pid = getpid() + 1;
+    CGRect big = CGRectMake(0, 0, 1200, 800), small = CGRectMake(200, 80, 600, 300);
+    NSDictionary *page = listed(1, pid, big), *list = listed(2, pid, small), *twin = listed(3, pid, big);
+    NSDictionary *foreign = listed(4, pid + 1, big);
+    BOOL (^onPage)(CGRect *) = ^BOOL(CGRect *r) { *r = big; return YES; };
+    BOOL (^onList)(CGRect *) = ^BOOL(CGRect *r) { *r = small; return YES; };
+    BOOL (^silent)(CGRect *) = ^BOOL(CGRect *r) { (void)r; return NO; };
+    NSArray *open = @[list, page, twin];
+    assert(mayBeTransient(list, open) && !mayBeTransient(page, open));
+    assert(!mayBeTransient(list, (@[list, foreign])));
+    assert(underTransient(list, open, big) == page && underTransient(list, open, small) == list);
+    assert(typingReaches(pid, 1, open, onPage) && typingReaches(pid, 1, (@[foreign, page]), silent));
+    // A window that holds the focus is a destination of its own, and a second
+    // window of the same size is not the one in front.
+    assert(!typingReaches(pid, 1, open, onList) && !typingReaches(pid, 3, open, onPage));
+    assert(!typingReaches(pid, 1, open, silent) && !typingReaches(pid, 9, open, onPage));
+}
+static void checkEncoding(void) {
+    unichar half = 0xd83d;
+    NSString *broken = [@"Go " stringByAppendingString:[NSString stringWithCharacters:&half length:1]];
+    NSString *lengthy = [[@"" stringByPaddingToLength:1599 withString:@"a" startingAtIndex:0]
+        stringByAppendingString:@"\U0001F600 tail"];
+    assert(validText(lengthy).length == 1599);
+    char *raw = encoded(@{@"targets": @[@{@"label": broken, @"x": @(INFINITY)}, @{@"label": @"Save \U0001F600"}]});
+    assert(raw);
+    NSDictionary *back = [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:raw length:strlen(raw)]
+                                                         options:0 error:nil];
+    assert([back[@"targets"][0][@"label"] isEqual:@"Go \ufffd"] && [back[@"targets"][0][@"x"] isEqual:@0]);
+    assert([back[@"targets"][1][@"label"] isEqual:@"Save \U0001F600"]);
+    rd_free(raw);
+}
+static NSDictionary *payload(CGImageRef image, bool ocr, bool picture) {
+    char *raw = capturePayload(image, @[], ocr, picture);
+    NSDictionary *value = [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:raw length:strlen(raw)]
+                                                          options:0 error:nil];
+    rd_free(raw);
+    return value;
+}
+static void checkVisualDigest(void) {
+    CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+    CGContextRef canvas = CGBitmapContextCreate(NULL, 40, 30, 8, 0, space, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+    CGContextSetRGBFillColor(canvas, 1, .5, 0, 1);
+    CGContextFillRect(canvas, CGRectMake(5, 5, 9, 9));
+    CGImageRef image = CGBitmapContextCreateImage(canvas);
+    CGContextFillRect(canvas, CGRectMake(20, 5, 9, 9));
+    CGImageRef changed = CGBitmapContextCreateImage(canvas);
+    // The first look asks for words only, the check before a click for a picture.
+    NSDictionary *look = payload(image, true, false), *check = payload(image, true, true);
+    assert([look[@"digest"] length] == 64 && [look[@"digest"] isEqual:check[@"digest"]]);
+    assert(![look[@"jpeg"] length] && [check[@"jpeg"] length]);
+    assert(![payload(changed, true, true)[@"digest"] isEqual:look[@"digest"]]);
+    CGImageRelease(image); CGImageRelease(changed); CGContextRelease(canvas); CGColorSpaceRelease(space);
+    char *raw = rd_capture(1, 0, 0, 400, 300, true, true);
+    assert(raw && strstr(raw, "permission"));
+    rd_free(raw);
+}
+static void checkTreeRequest(void) {
+    pid_t pid = getpid();
+    NSMutableDictionary *page = [@{@"AXRole": @"AXWebArea", @"AXChildren": @[]} mutableCopy];
+    AXUIElementRef app = (__bridge AXUIElementRef)@{
+        @"AXFocusedWindow": @{@"AXRole": @"AXWindow", @"AXChildren": @[@{@"AXRole": @"AXToolbar"}, page]}};
+    assert(!webTreeReady(app)); // A toolbar alone is not the page.
+    setResult = kAXErrorCannotComplete;
+    prepareTree(app, pid);
+    assert(!pidEnhanced(pid) && sets == 2); // A missed request is made again.
+    setResult = kAXErrorSuccess;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 200 * NSEC_PER_MSEC), dispatch_get_global_queue(0, 0), ^{
+        page[@"AXChildren"] = @[@{@"AXRole": @"AXHeading"}];
+    });
+    CFAbsoluteTime start = CFAbsoluteTimeGetCurrent();
+    prepareTree(app, pid);
+    assert(CFAbsoluteTimeGetCurrent() - start > .15 && webTreeReady(app));
+    assert(pidEnhanced(pid) && sets == 4);
+    prepareTree(app, pid);
+    assert(sets == 4);
+    for (NSString *bundle in @[@"org.chromium.Chromium", @"com.vivaldi.Vivaldi", @"com.operasoftware.Opera",
+                               @"com.kagi.kagimacOS", @"app.zen-browser.zen", @"com.google.Chrome"])
+        assert(isBrowserBundle(bundle));
+    assert(!isBrowserBundle(@"com.apple.TextEdit") && !isBrowserBundle(@"com.zendesk.app"));
+}
+static NSDictionary *scanned(NSArray *children) {
+    CGPoint pos = CGPointMake(0, 0);
+    CGSize size = CGSizeMake(400, 300);
+    id at = CFBridgingRelease(AXValueCreate(kAXValueCGPointType, &pos));
+    id extent = CFBridgingRelease(AXValueCreate(kAXValueCGSizeType, &size));
+    NSMutableArray *items = [NSMutableArray array];
+    for (NSDictionary *child in children) {
+        NSMutableDictionary *item = [child mutableCopy];
+        item[@"AXPosition"] = at;
+        item[@"AXSize"] = extent;
+        [items addObject:item];
+    }
+    currentApp = @{@"AXFocusedWindow": @{@"AXRole": @"AXWindow", @"AXPosition": at, @"AXSize": extent,
+                                         @"AXChildren": items}};
+    char *raw = rd_ax(getpid(), 0, 0, 400, 300, NULL);
+    assert(raw);
+    NSDictionary *tree = [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:raw length:strlen(raw)]
+                                                         options:0 error:nil];
+    rd_free(raw);
+    return tree;
+}
+static void checkScanLimits(void) {
+    accessibilityGranted = true;
+    NSMutableArray *items = [NSMutableArray array];
+    for (int i = 0; i < 300; i++) [items addObject:@{@"AXRole": @"AXButton", @"AXTitle": @"Row"}];
+    NSDictionary *many = scanned(items);
+    assert([many[@"many_controls"] boolValue] && ![many[@"partial"] boolValue]);
+    assert([many[@"targets"] count] == 240 && [many[@"spans"] count] == 60);
+    for (int i = 0; i < 900; i++) [items addObject:@{@"AXRole": @"AXStaticText", @"AXTitle": @"Text"}];
+    assert([scanned(items)[@"partial"] boolValue]); // Text was dropped.
+    NSDictionary *few = scanned(@[@{@"AXRole": @"AXButton", @"AXTitle": @"Go"}]);
+    assert(![few[@"many_controls"] boolValue] && ![few[@"partial"] boolValue]);
+    accessibilityGranted = false;
+}
+static void checkTypingField(void) {
+    id old = @"old", next = @"next";
+    CGRect box = CGRectMake(100, 100, 200, 30);
+    CGPoint inside = CGPointMake(150, 110), outside = CGPointMake(150, 400);
+    setFocusMarks(old, nil);
+    assert(!fieldAccepts(old, box, outside)); // It was focused before the click.
+    assert(fieldAccepts(next, box, outside)); // The click moved focus to it.
+    setFocusMarks(old, nil);
+    assert(fieldAccepts(old, box, inside));
+    assert(fieldAccepts(old, box, outside)); // The verified field can grow or move.
+    setFocusMarks(old, nil);
+    assert(fieldAccepts(old, CGRectMake(0, 0, 1, 1), outside)); // Hidden editor field.
 }
 
 int main(void) {
     @autoreleasepool {
+        checkMovement();
+        alarm(20);
         checkWindows();
-        alarm(8);
+        checkSuggestions();
+        checkEncoding();
+        checkVisualDigest();
+        checkTreeRequest();
+        checkScanLimits();
+        checkTypingField();
         pid_t target = getpid() + 1, other = getpid() + 2;
         assert(floatingPanelNeedsProof(NSFloatingWindowLevel, other, target));
         assert(!floatingPanelNeedsProof(NSNormalWindowLevel, other, target));
@@ -139,7 +396,7 @@ int main(void) {
         attachAndLose(true, false);
         attachAndLose(false, false);
         assert(created == 5 && pauses == 5);
-        puts("Simulated listener checks passed for denial, pause, invalidation and reconnect.");
+        puts("Native window, scan, focus and simulated listener checks passed.");
     }
     return 0;
 }

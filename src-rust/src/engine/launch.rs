@@ -230,7 +230,9 @@ impl Run<'_> {
             // you approved it, so after a review require the same source
             // window, not identical text. An unreviewed launch still requires
             // identical content except elapsed-time spans. The privacy and injection checks always run.
-            let same = if reviewed {
+            // The same holds for a destination the user named: it does not
+            // depend on what the old window shows.
+            let same = if reviewed || explicit {
                 latest.window.id == before.window.id && latest.window.pid == before.window.pid
             } else {
                 latest.identity() == before.identity()
@@ -270,7 +272,11 @@ impl Run<'_> {
         let mut observed = None;
         let mut verified = false;
         let can_read = web && c.p.screen && engine.device.permissions().accessibility;
-        for at in [0, 60, 160, 340, 600, 950, 1450, 2100, 3000] {
+        // A cold start or a slow page can take much longer than 3 seconds.
+        // Each step still notices Stop, and most launches end at the first reads.
+        for at in [
+            0, 60, 160, 340, 600, 950, 1450, 2100, 3000, 4200, 5600, 7200, 9000, 11000,
+        ] {
             // Without document access we can only name the browser. Never
             // wait several seconds for a page we have no permission to read.
             if web && !can_read && at > 340 {

@@ -55,6 +55,9 @@ let noticeTimer,
   voiceText = '',
   connected = false,
   voiceSession = '',
+  voiceStarting = 0,
+  voiceEnded = '',
+  voiceTurn = 0,
   currentReq = '',
   submitted = null,
   snapshotId = 0,
@@ -320,13 +323,26 @@ async function changeChat(action, id) {
 let feedFrame = 0,
   lastMicIcon = ''
 function renderFeedDeferred() {
-  if (!floating) return
+  // Opening the conversation renders it. A hidden one must not rebuild its
+  // images on every partial transcript while the same view carries call audio.
+  if (!floating || widgetView !== 'expanded') return
   if (feedFrame) return
   feedFrame = requestAnimationFrame(() => {
     feedFrame = 0
     renderFeed()
   })
 }
+// Only a request that is still known in full can go back into the field.
+function editButton(id) {
+  return id && id === lastRequest?.id && !/\[(?:private|address)\]/.test(lastRequest.goal)
+    ? `<button type="button" class="soft" data-action="edit-request" data-request="${safe(id)}">Edit request</button>`
+    : ''
+}
+// A sign-in or model problem is fixed in Connections, where a pending sign-in can be cancelled.
+const connectionsButton = (text) =>
+  /\b(?:in|to) Connections\b|connection change|sign-in/i.test(text)
+    ? '<button type="button" class="soft" data-action="connections">Open Connections</button>'
+    : ''
 function renderFeed() {
   if (!floating) return
   if (feedFrame) {
@@ -342,7 +358,8 @@ function renderFeed() {
         .map((item) => {
           if (item.kind === 'step') {
             const msText = item.ms ? `<b>${Math.round(item.ms)} ms</b>` : ''
-            return `<div class="feed-step" data-phase="${safe(item.phase)}"><span>${item.firecrawl ? fireIcon : ''}${safe(plain(item.text))}</span>${msText}</div>`
+            const edit = item.phase === 'stopped' ? editButton(item.id) : ''
+            return `<div class="feed-step" data-phase="${safe(item.phase)}"><span>${item.firecrawl ? fireIcon : ''}${safe(plain(item.text))}</span>${msText}</div>${edit && `<div class="feed-actions">${edit}</div>`}`
           }
           const media = /^data:image\/(?:png|jpeg|webp);base64,/.test(item.image || '')
             ? `<div class="feed-media"><img src="${safe(item.image)}" alt="Generated image"><button type="button" class="soft feed-open-tab" data-action="open-asset">Open in Studio</button></div>`
@@ -357,13 +374,8 @@ function renderFeed() {
           const others = item.alternatives?.length
             ? `<div class="other-picks">${item.alternatives.map((p) => `<button type="button" data-action="open-product" data-listing="${safe(p.url)}"><span>${safe(p.name)}</span><b>${safe(p.price || '')} ${p.stars ? '· ' + safe(p.stars) + '/5' : ''}</b>${icon('arrow-square-out')}</button>`).join('')}</div>`
             : ''
-          const editBtn =
-            item.kind === 'error' &&
-            item.id &&
-            item.id === lastRequest?.id &&
-            !/\[(?:private|address)\]/.test(lastRequest.goal)
-              ? `<div class="feed-actions"><button type="button" class="soft" data-action="edit-request" data-request="${safe(item.id)}">Edit request</button></div>`
-              : ''
+          const fixes = item.kind === 'error' ? editButton(item.id) + connectionsButton(item.text) : ''
+          const editBtn = fixes && `<div class="feed-actions">${fixes}</div>`
           const tabBtn =
             !media && item.tab
               ? `<div class="feed-actions"><button type="button" class="soft feed-btn" data-open-tab="${safe(item.tab)}">Open ${safe(item.tab)}</button></div>`
@@ -480,6 +492,8 @@ function permissionButtons(steps) {
     )
     .join('')
 }
+const chooseModelButton =
+  '<button type="button" class="primary" data-action="connections">Choose a model</button>'
 const enableScreen = '<button type="button" class="primary" data-action="enable-screen">Share text</button>'
 function renderAccess(errorText = '') {
   if (!state) return
@@ -491,6 +505,7 @@ function renderAccess(errorText = '') {
       : desktopReady()
         ? `<span class="access-ready">${icon('check-circle')} Ready</span>`
         : permissionButtons(prompt.steps) + (prompt.reveal ? revealButton : '')
+    $('#model-hint').textContent = state.needs || ''
     return
   }
   if (!floating) return
@@ -505,18 +520,29 @@ function renderAccess(errorText = '') {
       compactResult = 'Access ready · Edit request'
     }
   }
-  banner.hidden = !setup && (!prompt.label || widgetView !== 'expanded')
+  // Access comes first in setup. A model that cannot answer comes next.
+  const needsModel = !!state.needs && !prompt.label
+  banner.hidden = !setup && ((!prompt.label && !needsModel) || widgetView !== 'expanded')
   if (banner.hidden) return
   // The voice session holds a settings read lock. Ending it is separate
   // from granting access and never replays a previous request.
   const locked = prompt.enable && voice?.open
-  const hint = locked ? 'Screen reading is off. End the call to choose what to share.' : prompt.hint
+  const hint = locked
+    ? 'Screen reading is off. End the call to choose what to share.'
+    : needsModel ? state.needs : prompt.hint
   const buttons = locked
     ? '<button type="button" class="primary" data-action="end-for-setup">End call and set up</button>'
     : prompt.enable
       ? enableScreen + '<button type="button" class="soft" data-action="screen-options">Image settings</button>'
-      : permissionButtons(prompt.steps) + (prompt.reveal ? revealButton : '')
+      : needsModel
+        ? chooseModelButton
+        : permissionButtons(prompt.steps) + (prompt.reveal ? revealButton : '')
   banner.innerHTML = `<span>${safe(hint)}</span><div class="banner-actions">${buttons}${setup ? '<button type="button" class="soft" data-action="compose">Done</button>' : ''}</div>`
+}
+// First-run steps end at the bar, or at the model choice when nothing can answer yet.
+function finishSetup() {
+  if (state.needs) setWidgetView('setup')
+  else compose()
 }
 async function chooseMode(mode, setup = false) {
   if (preferenceChange || (mode === state.mode && !setup)) return
@@ -524,7 +550,7 @@ async function chooseMode(mode, setup = false) {
   renderStatus()
   try {
     await preferenceChange
-    if (floating && ['welcome', 'setup', 'controls'].includes(widgetView)) compose()
+    if (floating && ['welcome', 'setup', 'controls'].includes(widgetView)) setup ? finishSetup() : compose()
     if (main && setup) $('#goal').focus({ preventScroll: true })
   } finally {
     preferenceChange = null
@@ -634,10 +660,13 @@ function renderStatus() {
   document.body.dataset.status = status
   document.body.classList.toggle('using-firecrawl', !!fireTask && status === 'running')
   document.body.classList.toggle('live', !!live)
-  const setupStatus = floating && widgetView === 'setup' && accessPrompt(state, '', true).label
+  document.body.classList.toggle('voice-starting', main && !!voiceStarting && !live)
+  const setupStatus =
+    floating && widgetView === 'setup' && (accessPrompt(state, '', true).label || (state.needs && 'Set up a model'))
+  const starting = main && !!voiceStarting && !live
   const msg =
     {
-      idle: live ? voiceText || 'Voice on' : setupStatus || (state?.needs ? 'Set up a model' : 'Ready'),
+      idle: starting ? 'Starting voice' : live ? voiceText || 'Voice on' : setupStatus || (state?.needs ? 'Set up a model' : 'Ready'),
       review: 'Review action',
       paused: 'Paused by input',
       running: statusStep || 'Working',
@@ -747,14 +776,15 @@ function renderStatus() {
   const mic = $('.mic')
   mic.title = live
     ? 'End voice session'
+    : starting ? 'Cancel voice start'
     : state.prefs.voice === 'text'
       ? 'Choose a voice service'
       : 'Start voice'
   mic.setAttribute('aria-label', mic.title)
-  if (!live && state.prefs.voice !== 'text')
+  if (!live && !starting && state.prefs.voice !== 'text')
     mic.title += ' · ' + voices[state.prefs.voice] + (state.prefs.direct_mic ? ' · Direct input' : '')
   mic.setAttribute('aria-pressed', String(!!live))
-  const nextMicIcon = live ? 'phone-disconnect' : 'microphone'
+  const nextMicIcon = live || starting ? 'phone-disconnect' : 'microphone'
   if (nextMicIcon !== lastMicIcon) {
     lastMicIcon = nextMicIcon
     mic.innerHTML = icon(nextMicIcon)
@@ -762,6 +792,7 @@ function renderStatus() {
   if (main) {
     ui.callState(live)
     $('#screen-call-hint').hidden = !live
+    $('#model-needed').hidden = !state.needs || !!live || status !== 'idle'
     $('#setup').hidden = !!state.prefs.onboarded || !!live || status !== 'idle'
     $('#vessel').disabled = !!state.prefs.local_only || !!live || status !== 'idle'
     const duplex = state.prefs.voice === 'duplex'
@@ -815,7 +846,7 @@ const focusChoice = (selector) =>
 function renderSettings(data) {
   if (main && data.settings_recovery && !state?.settings_recovery)
     notify('Saved settings could not be read. Device only is on. Review Connections before saving. Hover will back up the original file.', true)
-  const waitingForGrant = floating && widgetView === 'setup' && state && !desktopReady()
+  const waitingForGrant = floating && widgetView === 'setup' && state && (!desktopReady() || !!state.needs)
   if (data.mode && data.mode !== 'dry_run' && pendingPreview) {
     pendingPreview = null
     renderFeed()
@@ -864,7 +895,7 @@ function renderSettings(data) {
   }
   renderAccess()
   renderStatus()
-  if (waitingForGrant && state.prefs.screen && desktopReady()) compose()
+  if (waitingForGrant && state.prefs.screen && desktopReady() && !state.needs) compose()
   if (floating && widgetView === 'welcome' && p.onboarded) compose()
 }
 async function refresh() {
@@ -936,7 +967,27 @@ async function restartFishVoice(id, next) {
     restartingFishVoice = null
   }
 }
-async function toggleVoice() {
+// The console cannot see a call until the provider answers. Say that it is
+// starting, and never let an impatient second click hang up a call.
+async function consoleVoice() {
+  if (voiceStarting && performance.now() - voiceStarting < 800) return
+  const want = connected || voiceStarting ? 'end' : 'start'
+  const at = want === 'start' ? performance.now() : 0
+  voiceStarting = at
+  renderStatus()
+  try {
+    await send('voice_toggle', { want })
+  } finally {
+    if (voiceStarting === at) voiceStarting = 0
+    renderStatus()
+  }
+}
+async function toggleVoice(want) {
+  if (floating && want === 'start' && voice.open) return
+  if (floating && want === 'end') {
+    voiceTurn++
+    return endVoice()
+  }
   if (floating && restartingFishVoice) return endVoice()
   if (preferenceChange) await preferenceChange
   const p = state.prefs
@@ -955,13 +1006,13 @@ async function toggleVoice() {
       await showConsole('connections', googleVoice(p.voice) || p.voice === 'fish_realtime' ? 'keys' : 'voice')
     return
   }
-  if (main) {
-    await send('voice_toggle')
-    return
-  }
+  if (main) return consoleVoice()
   if (voice.open) await voice.end()
   else {
+    const turn = ++voiceTurn
     await dismissIntro()
+    // A cancel or a second start can arrive while the first is still saving.
+    if (turn !== voiceTurn) return
     compactResult = ''
     compactError = false
     permissionIssue = ''
@@ -999,12 +1050,13 @@ function started({ req_id: id, goal, desktop, widget }) {
 function failed(id, message) {
   if (seen(seenResults, id)) return
   if (plain(message) === 'Stopped') {
-    if (floating) pushFeed({ kind: 'step', phase: 'stopped', text: 'Stopped' })
+    if (floating) pushFeed({ kind: 'step', phase: 'stopped', text: 'Stopped', id })
+    else if (editButton(id)) ui.answer('Stopped', { errorId: id, fixes: editButton(id) })
     return
   }
   // The console already has a terminal error row in Activity.
   if (main) {
-    ui.answer(plain(message), { errorId: id })
+    ui.answer(plain(message), { errorId: id, fixes: editButton(id) + connectionsButton(plain(message)) })
   } else {
     const text = plain(message)
     renderAccess(text)
@@ -1388,11 +1440,16 @@ function event(kind, payload) {
     case 'voice_toggle':
       if (floating) {
         const reqId = payload.reqId
-        toggleVoice()
-          .then(() => send('ack', { reqId, acked: true }))
+        voiceEnded = ''
+        toggleVoice(payload.want)
+          .then(() =>
+            // Setup can also end the call without throwing, such as on a timeout.
+            // This view may be hidden, so the console needs the reason.
+            send('ack', { reqId, acked: !voiceEnded, ...(voiceEnded ? { error: voiceEnded } : {}) }),
+          )
           .catch(async (err) => {
             notify(err, true)
-            await send('ack', { reqId, acked: false }).catch(() => {})
+            await send('ack', { reqId, acked: false, error: plain(err) }).catch(() => {})
           })
       }
       break
@@ -1402,7 +1459,8 @@ function event(kind, payload) {
           .then(() => payload.reqId && send('ack', { reqId: payload.reqId, acked: true }))
           .catch(async (error) => {
             notify(error, true)
-            if (payload.reqId) await send('ack', { reqId: payload.reqId, acked: false }).catch(() => {})
+            if (payload.reqId)
+              await send('ack', { reqId: payload.reqId, acked: false, error: plain(error) }).catch(() => {})
           })
       }
       break
@@ -1480,7 +1538,12 @@ function event(kind, payload) {
           speechInFeed(payload)
         if (payload.type === 'ended' && !payload.id) restartingFishVoice?.abort()
         voice.receive(payload)
-      } else if (!payload.id || !voiceSession || payload.id === voiceSession) ui.speech(payload)
+      } else if (!payload.id || !voiceSession || payload.id === voiceSession) {
+        // The floating controls that report this can be hidden on the Voice page.
+        if (payload.type === 'ended' && payload.message && payload.message !== 'Call ended')
+          notify(payload.message, true)
+        ui.speech(payload)
+      }
       break
   }
 }
@@ -1495,7 +1558,10 @@ async function init() {
       if (msg && (msg !== voiceText || !voice.open)) {
         voiceText = msg
         if (permissionIssue) renderAccess()
-        if (!voice.open && !['Voice off', 'Call ended'].includes(msg)) notify(msg, true)
+        if (!voice.open && !['Voice off', 'Call ended', 'Voice setup cancelled'].includes(msg)) {
+          voiceEnded = msg
+          notify(msg, true)
+        }
         renderStatus()
       }
     })
@@ -1652,7 +1718,7 @@ async function init() {
       protect(b, async () => {
         if (state.mode !== 'drive') await chooseMode('drive')
         await dismissIntro()
-        if (state.prefs.screen) compose()
+        if (state.prefs.screen) finishSetup()
         else setWidgetView('setup')
       })
       return
@@ -1668,7 +1734,7 @@ async function init() {
     if (action === 'fold-rest') return fold()
     if (action === 'rest-mic') {
       compose()
-      return protect(null, toggleVoice)
+      return protect(null, () => toggleVoice())
     }
     if (action === 'task-controls' && idleWidget()) return compose()
     if (action === 'controls' || action === 'task-controls')
@@ -1727,7 +1793,7 @@ async function init() {
       protect(b, async () => {
         await send('enable_screen', { screen: true, pixels: false })
         await refresh()
-        if (widgetView === 'setup' && desktopReady()) compose()
+        if (widgetView === 'setup' && desktopReady()) finishSetup()
       })
       return
     }
@@ -1749,7 +1815,7 @@ async function init() {
         await send('hide')
       })
     if (action === 'minimize-voice' && main) protect(null, () => send('voice_minimize'))
-    if (action === 'mic') protect(null, toggleVoice)
+    if (action === 'mic') protect(null, () => toggleVoice())
     if (action === 'mute') protect(null, () => (floating ? muteVoice() : send('voice_mute')))
     if (action === 'choose-voice')
       protect(null, () => {
@@ -1813,16 +1879,18 @@ async function init() {
       !e.ctrlKey &&
       !e.metaKey &&
       !e.shiftKey &&
-      !e.target.closest('input,button,textarea,select,summary,a,[contenteditable],[role="button"]') &&
+      !e.target.closest('input,button,textarea,select,summary,a,[contenteditable],[role="button"],[role="log"]') &&
       !$('dialog[open]')
     ) {
+      // Elsewhere in the console Space scrolls the page. It must not place a call.
+      if (main && !connected && !['session', 'voice'].includes(ui.active())) return
       if (main && ui.active() === 'studio') return
       if (state?.prefs.voice === 'text') return
       e.preventDefault()
       if (floating && voice.open) {
         voice.stopSpeaking()
       } else if (main && connected) protect(null, () => send('voice_interrupt'))
-      else protect(null, toggleVoice)
+      else protect(null, () => toggleVoice())
     }
   })
 }

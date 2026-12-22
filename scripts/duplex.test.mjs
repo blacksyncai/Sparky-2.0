@@ -339,3 +339,65 @@ test('Streaming audio schedules a shallow lead, drops surplus silence and clears
   assert.equal(player.until, 0)
   assert.equal(player.playing.size, 0)
 })
+test('A muted Duplex call explains the blocked action without running it', async (t) => {
+  const operations = []
+  const { peer, pcs, received } = rig(t, async (op) => {
+    operations.push(op)
+    return { sdp: 'answer' }
+  })
+  await peer.attach()
+  await peer.invoke({ name: 'run_desktop_task', call_id: 'run', arguments: { goal: 'Open Chrome' } })
+  assert.deepEqual(operations, ['voice_offer'])
+  const reply = pcs[0].remote.output[0]
+  assert.equal(reply.is_error, true)
+  assert.match(reply.result.error, /microphone is muted/)
+  assert.deepEqual(received, [{ type: 'error', message: 'Action blocked. Unmute, then ask again.' }])
+})
+test('A refused Duplex tool passes on the reason from Hover', async (t) => {
+  const reason = 'Another desktop task is still running.'
+  const { peer, pcs } = rig(t, async (op) => (op === 'voice_offer' ? { sdp: 'answer' } : { error: reason }))
+  await peer.attach()
+  peer.setMuted(false)
+  await peer.invoke({ name: 'run_desktop_task', call_id: 'run' })
+  assert.equal(pcs[0].remote.output[0].is_error, true)
+  assert.equal(pcs[0].remote.output[0].result.error, reason)
+})
+test('Stopping a Duplex reply silences the rest of it and leaves the microphone on', async (t) => {
+  const { DirectAudio } = await import('../public/duplex-audio.js')
+  const { bytes64 } = await import('../public/playout.js')
+  const speech = (n) => bytes64(new Int16Array(24 * n).fill(9000))
+  const silence = (n) => bytes64(new Int16Array(24 * n))
+  // WebRTC
+  const { peer, mic } = rig(t)
+  await peer.attach()
+  let level = 0.2
+  peer.leg.output = { level: () => level, close() {} }
+  peer.leg.speaker = { muted: false, pause() {} }
+  peer.setMuted(false)
+  const call = new Conversation(async () => {}, () => {})
+  Object.assign(call, { open: true, ready: true, muted: false, duplex: peer, service: 'duplex' })
+  t.mock.method(performance, 'now', () => 1000)
+  call.stopSpeaking()
+  assert(peer.leg.speaker.muted && mic.enabled && !call.muted)
+  assert.equal(peer.meterLevels().output, 0)
+  peer.sampleLevels(1500)
+  level = 0
+  peer.sampleLevels(2000)
+  assert(peer.leg.speaker.muted, 'A pause between words is still the same reply')
+  peer.sampleLevels(2300)
+  assert(!peer.leg.speaker.muted)
+  // Socket
+  const played = []
+  const direct = new DirectAudio({ context: {} })
+  direct.player = { push: (data) => played.push(data), stop: () => played.push('stop') }
+  direct.push(speech(20))
+  direct.hush()
+  direct.push(speech(100))
+  direct.push(silence(400))
+  direct.push(speech(100))
+  assert.equal(played.length, 2)
+  direct.push(silence(700))
+  direct.push(speech(20))
+  assert.equal(played.at(-1), speech(20))
+  assert.equal(played.length, 3)
+})

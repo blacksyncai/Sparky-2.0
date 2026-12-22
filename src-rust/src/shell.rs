@@ -169,6 +169,19 @@ fn toggle_tile(app: &AppHandle) {
     }
 }
 
+/// What the view that ran a control reports back, with its reason on failure.
+type Receipt = std::result::Result<(), String>;
+fn receipt_outcome(answer: Option<Receipt>) -> Result<()> {
+    match answer {
+        Some(Ok(())) => Ok(()),
+        Some(Err(reason)) if !reason.trim().is_empty() => bail!(reason),
+        Some(Err(_)) => bail!("The controls could not finish that. Try again."),
+        None => bail!(
+            "The controls did not answer in time. Check for a system permission prompt, then try again."
+        ),
+    }
+}
+
 struct Desktop {
     place: Mutex<WidgetPlace>,
     rt: Arc<Runtime>,
@@ -177,7 +190,7 @@ struct Desktop {
     connections: Connections,
     link: tokio::sync::Mutex<Option<bridge::Server>>,
     phone: tokio::sync::Mutex<Option<crate::phone::Server>>,
-    receipts: Mutex<HashMap<String, (String, oneshot::Sender<bool>)>>,
+    receipts: Mutex<HashMap<String, (String, oneshot::Sender<Receipt>)>>,
     shortcut: Mutex<String>,
     setup: tokio::sync::Mutex<()>,
     fish_voice_change: tokio::sync::Mutex<()>,
@@ -960,12 +973,9 @@ impl Desktop {
             .insert(id.clone(), (to.to_string(), tx));
         data["reqId"] = json!(&id);
         send(app, to, kind, &data);
-        let acked = matches!(
-            tokio::time::timeout(Duration::from_secs(45), rx).await,
-            Ok(Ok(true))
-        );
+        let answer = tokio::time::timeout(Duration::from_secs(45), rx).await;
         self.receipts.lock().unwrap().remove(&id);
-        ensure!(acked, "Window did not acknowledge this control");
+        receipt_outcome(answer.ok().and_then(|reply| reply.ok()))?;
         Ok(json!({"acked":true,"reqId":id}))
     }
     async fn handle(&self, app: &AppHandle, label: &str, op: &str, data: Value) -> Result<Value> {
@@ -1180,7 +1190,14 @@ impl Desktop {
                     "No matching UI request"
                 );
                 let (_, tx) = waiting.remove(id).unwrap();
-                let _ = tx.send(data["acked"] == true);
+                let _ = tx.send(if data["acked"] == true {
+                    Ok(())
+                } else {
+                    Err(crate::model::short(
+                        data["error"].as_str().unwrap_or_default(),
+                        300,
+                    ))
+                });
             }
             "show" => {
                 let surface = arg(&data, "surface")?;
@@ -1349,7 +1366,14 @@ impl Desktop {
             }
             "voice_toggle" if label == "console" => {
                 show(app, "widget", false);
-                return self.deliver(app, "widget", "voice_toggle", json!({})).await;
+                return self
+                    .deliver(
+                        app,
+                        "widget",
+                        "voice_toggle",
+                        json!({"want": data["want"].as_str()}),
+                    )
+                    .await;
             }
             "change_fish_voice" if label == "console" => {
                 return self
@@ -1454,16 +1478,16 @@ impl Desktop {
                     matches!(rt.preferences().voice, Speech::Fish | Speech::Duplex),
                     "This session owns no browser tools"
                 );
-                return self
+                return Ok(self
                     .voice
-                    .tool(
+                    .tool_reply(
                         rt,
                         arg(&data, "id")?,
                         arg(&data, "callId")?,
                         arg(&data, "name")?,
                         data["args"].clone(),
                     )
-                    .await;
+                    .await);
             }
             _ if label != "console" => bail!("Open the console for this control"),
             "ui_ack" => rt.ui.ack(arg(&data, "reqId")?, data["acked"] == true)?,
@@ -2218,7 +2242,9 @@ pub fn run() {
             {
                 show(app, "console", true);
             } else {
-                toggle_tile(app);
+                // Opening Hover again always brings the bar back, as a second
+                // launch does on Windows. It never hides a bar already open.
+                reveal_widget(app);
             }
         }
         tauri::RunEvent::Exit => {
@@ -2235,6 +2261,18 @@ pub fn run() {
 }
 #[cfg(test)]
 mod profile_tests {
+    #[test]
+    fn a_failed_control_reports_its_own_reason() {
+        let outcome = |answer| super::receipt_outcome(answer).map_err(|e| e.to_string());
+        assert_eq!(outcome(Some(Ok(()))), Ok(()));
+        let reason = "No microphone was found. Connect one, then start voice again.";
+        assert_eq!(outcome(Some(Err(reason.into()))), Err(reason.to_owned()));
+        assert!(outcome(Some(Err(String::new())))
+            .unwrap_err()
+            .contains("Try again"));
+        assert!(outcome(None).unwrap_err().contains("permission prompt"));
+    }
+
     #[test]
     fn one_copy_per_isolated_data_folder() {
         let first = tempfile::tempdir().unwrap();

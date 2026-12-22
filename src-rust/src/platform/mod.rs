@@ -497,6 +497,11 @@ pub trait DesktopDriver: Send + Sync + 'static {
     fn launch_info(&self, _expected_browser: Option<u32>) -> Result<LaunchInfo> {
         Ok(LaunchInfo::default())
     }
+    /// Process and window that input would go to now, across all displays.
+    /// `None` when the adapter cannot tell, which keeps the current view.
+    fn observe_front_window(&self) -> Option<(u32, u64)> {
+        None
+    }
     fn launch_info_auto(&self) -> Result<LaunchInfo> {
         self.launch_info(None)
     }
@@ -681,6 +686,7 @@ fn windows_executable(app: &str) -> Result<String> {
         "microsoft outlook" | "outlook" => "outlook",
         "paint" | "mspaint" => "mspaint",
         "zoom.us" | "zoom" => "zoom",
+        "microsoft teams" | "ms-teams" => "teams",
         "safari" => anyhow::bail!("Safari is unavailable on Windows. Choose an installed browser."),
         "arc" | "chromium" | "opera" | "vivaldi" | "zen" | "notepad" | "spotify" | "slack"
         | "discord" | "cursor" | "notion" | "obsidian" | "figma" | "linear" | "claude"
@@ -713,6 +719,7 @@ mod window_rules {
         }
         assert_eq!(windows_executable("Google Chrome").unwrap(), "chrome.exe");
         assert_eq!(windows_executable("Calculator").unwrap(), "calc.exe");
+        assert_eq!(windows_executable("Microsoft Teams").unwrap(), "teams.exe");
         assert_eq!(windows_executable("Notepad.EXE").unwrap(), "notepad.exe");
     }
     #[test]

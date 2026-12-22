@@ -1,10 +1,16 @@
 import { speechAnalyser } from './speech-spectrum.js'
-import { DirectAudio, offerWithRoute } from './duplex-audio.js'
+import { DirectAudio, HUSH_MS, offerWithRoute } from './duplex-audio.js'
 import { tools as voiceTools } from './voice-tools.js'
 // WebRTC carries audio only. The native process owns Google authorization,
 // interaction identity and the local capability checks on every tool call.
 const stop = 'pause_or_stop_agent'
 const tools = new Set(voiceTools)
+const mutedAction = {
+  spoken:
+    'The microphone is muted, so Hover blocked this action. Ask the caller to unmute, or to hold the button until the action starts.',
+  shown: 'Action blocked. Unmute, then ask again.',
+}
+const unreachable = () => Object.assign(Error('Gemini audio could not connect'), { unreachable: true })
 const open = (channel) => channel?.readyState === 'open'
 async function waitForClose(done, delay) {
   let timeout
@@ -60,7 +66,8 @@ function meter(context, stream) {
 }
 
 export class DuplexPeer {
-  constructor({ media, send, receive, id }) {
+  constructor({ media, send, receive, id, socket = false }) {
+    this.socket = socket
     this.media = media
     this.send = send
     this.receive = receive
@@ -85,7 +92,7 @@ export class DuplexPeer {
     await this.attach()
   }
   async attach() {
-    if (typeof RTCPeerConnection === 'undefined') return this.fallback()
+    if (this.socket || typeof RTCPeerConnection === 'undefined') return this.fallback()
     const pc = new RTCPeerConnection({ iceServers: [] })
     this.pc = pc
     const current = () => this.pc === pc
@@ -99,6 +106,7 @@ export class DuplexPeer {
     // A stop or transport error can settle this before SDP arrives.
     ready.catch(() => {})
     const timer = setTimeout(() => leg.reject(Error('Gemini audio connection timed out')), 20000)
+    let route
     try {
       pc.addTrack(this.mic, this.media)
       pc.ontrack = ({ track }) => {
@@ -120,6 +128,7 @@ export class DuplexPeer {
       const lost = () => {
         if (!active()) return
         if (leg.draining) this.resume(leg)
+        else if (!leg.established && !this.reconnecting) leg.reject(unreachable())
         else this.fail('Gemini audio disconnected')
       }
       pc.onconnectionstatechange = () => {
@@ -172,9 +181,12 @@ export class DuplexPeer {
       }
       const answer = await this.send('voice_offer', { id: this.id, sdp })
       if (!active()) return
+      // Both sides know the route now. A silent one is usually blocked.
+      if (!this.reconnecting) route = setTimeout(() => leg.reject(unreachable()), 8000)
       await pc.setRemoteDescription({ type: 'answer', sdp: answer.sdp })
       await ready
     } finally {
+      clearTimeout(route)
       clearTimeout(timer)
     }
   }
@@ -188,7 +200,7 @@ export class DuplexPeer {
     if (!this.direct || this.ending || !event) return
     if (event.event_type === 'output.audio.append') {
       try {
-        this.direct.player.push(event.data)
+        this.direct.push(event.data)
       } catch {
         this.fail('Audio playback unavailable')
       }
@@ -249,8 +261,12 @@ export class DuplexPeer {
     const generation = this.toolGeneration
     const reply = { event_type: 'function_result', call_id: callId, name, is_error: false }
     try {
-      if (!tools.has(name) || (name !== stop && this.muted)) throw Error()
-      reply.result = await this.send('voice_tool', { id: this.id, callId, name, args: args ?? {} })
+      if (!tools.has(name)) throw Error()
+      if (name !== stop && this.muted) {
+        reply.result = { error: mutedAction.spoken }
+        this.receive({ type: 'error', message: mutedAction.shown })
+      } else reply.result = await this.send('voice_tool', { id: this.id, callId, name, args: args ?? {} })
+      reply.is_error = typeof reply.result?.error === 'string'
     } catch {
       reply.is_error = true
       reply.result = { error: 'Tool stopped or unavailable' }
@@ -279,6 +295,29 @@ export class DuplexPeer {
     if (!this.mic.enabled) this.resetSpeech()
     this.direct?.setMuted(!this.mic.enabled)
   }
+  // Silence the rest of this reply. The service has no cancel event, so
+  // playback returns once the reply has been quiet for a moment.
+  stopSpeaking(now = performance.now()) {
+    if (this.ending || this.reconnecting) return false
+    if (!this.speaking && this.meterLevels().output < 0.018) return false
+    if (this.direct) this.direct.hush()
+    else if (this.leg?.speaker) {
+      this.leg.speaker.muted = true
+      this.hushed = this.leg
+      this.quietAt = now
+    } else return false
+    this.resetSpeech()
+    return true
+  }
+  endHush(now) {
+    const leg = this.hushed
+    if (!leg) return
+    if (leg.output?.level() >= 0.009) this.quietAt = now
+    else if (now - this.quietAt >= HUSH_MS) {
+      leg.speaker.muted = false
+      this.hushed = null
+    }
+  }
   resetSpeech() {
     this.speaking = false
     this.speakingUntil = 0
@@ -295,10 +334,11 @@ export class DuplexPeer {
     const player = this.direct?.player
     return {
       input: this.muted ? 0 : this.input?.level() ?? 0,
-      output: this.leg?.output?.level() ?? (player?.active() ? player.energy : 0),
+      output: this.hushed ? 0 : this.leg?.output?.level() ?? (player?.active() ? player.energy : 0),
     }
   }
   sampleLevels(now = performance.now()) {
+    this.endHush(now)
     const { input, output } = this.meterLevels()
     if (this.ending || this.reconnecting || this.muted) return output
     // Use separate attack and release thresholds and bridge short pauses.
@@ -344,7 +384,7 @@ export class DuplexPeer {
   detach() {
     const leg = this.leg
     if (!leg) return
-    this.pc = this.leg = null
+    this.pc = this.leg = this.hushed = null
     leg.resolve()
     clearTimeout(leg.disconnected)
     clearTimeout(leg.drain)

@@ -200,6 +200,9 @@ const nav = (id) =>
 const header = (label, hint, extra = '') =>
   `<header class="section-head"><div><h1>${label}</h1><p>${hint}</p></div>${extra}</header>`
 
+const modelNeeded = `<section class="intro" id="model-needed" aria-label="Model setup" hidden>
+    <div class="intro-row">${icon('brain')}<div><strong>Set up a model</strong><p id="model-hint"></p></div><button class="primary" data-tab="connections" data-destination="planner">Choose a model</button></div>
+</section>`
 const setup = `<section class="intro" id="setup" hidden>
     <div class="intro-head"><h2>Quick setup</h2><button class="quiet" data-tab="connections">Choose a model ${icon('arrow-right')}</button><button data-action="skip" class="quiet">Skip for now</button></div>
     <div class="intro-row">${icon('monitor')}<div><strong>Control this computer</strong><p id="access-hint"></p></div><div class="button-row" id="access-steps"></div></div>
@@ -242,6 +245,7 @@ function session() {
   </form>
   <div class="inline-answer" id="answer" hidden></div>
   <div id="plan" hidden></div>
+  ${modelNeeded}
   ${setup}
   <div class="desk-grid">
    <div class="primary-column">

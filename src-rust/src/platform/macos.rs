@@ -37,12 +37,15 @@ extern "C" {
     fn rd_listening() -> bool;
     fn rd_request(kind: i32);
     fn rd_listen(handler: extern "C" fn(bool));
+    fn rd_on_move(handler: extern "C" fn(f64, f64));
     fn rd_focus(pid: i32, wid: u32) -> bool;
     fn rd_grok_prompt(pid: i32, chars: *const u16, count: i32, insert: bool) -> i32;
+    fn rd_mark_focus(pid: i32);
     fn rd_text_focus(pid: i32, x: f64, y: f64) -> bool;
+    fn rd_key_ready(pid: i32, wid: u32) -> i32;
     fn rd_hit(pid: i32, wid: u32, x: f64, y: f64) -> i32;
     fn rd_post_info(pid: i32) -> *mut c_char;
-    fn rd_window_private(pid: i32, x: f64, y: f64, w: f64, h: f64) -> bool;
+    fn rd_window_private(pid: i32, x: f64, y: f64, w: f64, h: f64) -> i32;
     fn rd_ax(pid: i32, x: f64, y: f64, w: f64, h: f64, expected: *const c_char) -> *mut c_char;
     fn rd_capture(
         wid: u32,
@@ -85,18 +88,22 @@ fn invalidate_perms_cache() {
         *g = None;
     }
 }
+extern "C" fn moved(dx: f64, dy: f64) {
+    if let Some(lock) = MONITOR.get() {
+        lock.pointer(dx, dy)
+    }
+}
 extern "C" fn physical(escape: bool) {
     if let Some(lock) = MONITOR.get() {
         lock.event(escape)
     }
 }
 #[derive(serde::Deserialize, Default)]
+#[serde(default)]
 struct Tree {
-    #[serde(default)]
     bounds: Rect,
     title: String,
     document: Option<Rect>,
-    #[serde(default)]
     x_page: XPage,
     values: Vec<String>,
     targets: Vec<Target>,
@@ -104,26 +111,76 @@ struct Tree {
     secure: bool,
     changed: bool,
     partial: bool,
+    /// Everything was read, but only the first controls can be chosen.
+    many_controls: bool,
+    /// The application did not answer, so nothing is known about its fields.
+    unread: bool,
 }
-#[derive(serde::Deserialize)]
+impl Tree {
+    /// A failed read is never a complete, empty window without a password field.
+    fn read(reply: Option<&[u8]>) -> Self {
+        let Some(json) = reply else {
+            return Self::default();
+        };
+        serde_json::from_slice(json).unwrap_or_else(|_| Self {
+            unread: true,
+            partial: true,
+            ..Default::default()
+        })
+    }
+    /// "(partial)" keeps every existing check. The second mark tells a page
+    /// with many controls apart from one that was not read to the end.
+    fn mark(&self) -> &'static str {
+        if self.partial || self.changed || self.unread {
+            " (partial)"
+        } else if self.many_controls {
+            " (partial) (many controls)"
+        } else {
+            ""
+        }
+    }
+}
+#[derive(serde::Deserialize, Default)]
+#[serde(default)]
 struct Pixels {
     jpeg: String,
-    #[serde(default)]
     digest: String,
     words: Vec<Target>,
+    error: String,
+}
+impl Pixels {
+    fn check(self) -> Result<Self> {
+        match self.error.as_str() {
+            "" => Ok(self),
+            "permission" => {
+                bail!("Screen capture unavailable. Check Screen Recording permission.")
+            }
+            "window" => bail!(
+                "Couldn’t find that window to take its picture. It may have closed. Try again."
+            ),
+            _ => bail!("Couldn’t take a picture of that window. Try again."),
+        }
+    }
 }
 fn capture(win: &WindowInfo, ocr: bool, need_jpeg: bool) -> Result<(Pixels, f64)> {
     let b = win.bounds;
     let now = Instant::now();
-    let data = decode(unsafe { rd_capture(win.id as u32, b.x, b.y, b.w, b.h, ocr, need_jpeg) })
-        .context("Screen capture unavailable. Check Screen Recording permission.")?;
-    Ok((data, elapsed(now)))
+    let data: Pixels =
+        decode(unsafe { rd_capture(win.id as u32, b.x, b.y, b.w, b.h, ocr, need_jpeg) })
+            .context("Couldn’t take a picture of that window. Try again.")?;
+    Ok((data.check()?, elapsed(now)))
 }
 fn tree(win: &WindowInfo) -> (Tree, f64) {
     let b = win.bounds;
     let now = Instant::now();
-    let result = decode(unsafe { rd_ax(win.pid as i32, b.x, b.y, b.w, b.h, std::ptr::null()) })
-        .unwrap_or_default();
+    let raw = unsafe { rd_ax(win.pid as i32, b.x, b.y, b.w, b.h, std::ptr::null()) };
+    let result = if raw.is_null() {
+        Tree::read(None)
+    } else {
+        let tree = Tree::read(Some(unsafe { CStr::from_ptr(raw) }.to_bytes()));
+        unsafe { rd_free(raw) };
+        tree
+    };
     (result, elapsed(now))
 }
 pub(crate) fn region() -> String {
@@ -145,6 +202,33 @@ fn check_hit(win: &WindowInfo, x: f64, y: f64) -> Result<()> {
         }
         _ => bail!("No visible window at the target"),
     }
+}
+/// Keys follow keyboard focus. A panel above the middle of the window or a
+/// new unread count in its title does not change where they go.
+fn check_keys(win: &WindowInfo) -> Result<()> {
+    match unsafe { rd_key_ready(win.pid as i32, win.id as u32) } {
+        0 => Ok(()),
+        1 => bail!("Input monitor unavailable"),
+        2 => bail!("Another app took focus"),
+        _ => bail!("Another window of this app is in front"),
+    }
+}
+/// A list of suggestions can open over the window while Hover types in it. If
+/// the window itself is on top, it must still show the same page.
+fn check_destination(win: &WindowInfo) -> Result<()> {
+    check_keys(win)?;
+    ensure!(same_destination(win, &top()?), "The window changed");
+    Ok(())
+}
+fn same_destination(win: &WindowInfo, current: &WindowInfo) -> bool {
+    current.pid == win.pid
+        && (current.id != win.id
+            || (current.bounds == win.bounds
+                && (current.title.is_empty()
+                    || steady_title(&current.title) == steady_title(&win.title))))
+}
+fn needs_pointer(gesture: &Gesture) -> bool {
+    !matches!(gesture, Gesture::Enter | Gesture::Shortcut { .. })
 }
 
 #[derive(Default)]
@@ -189,7 +273,7 @@ impl Native {
 
     fn read_window(&self, pixels: bool, display: Option<u32>) -> Result<Frame> {
         let _guard = SCAN.lock().unwrap();
-        self.scan_window(pixels, display, None)
+        self.scan_window(pixels, display, None, RESCANS)
     }
 
     fn scan_window(
@@ -197,6 +281,7 @@ impl Native {
         pixels: bool,
         display: Option<u32>,
         retry: Option<&WindowInfo>,
+        rescans: u8,
     ) -> Result<Frame> {
         let perms = self.permissions();
         ensure!(
@@ -211,24 +296,20 @@ impl Native {
         };
         let win = selected()?;
         ensure!(
-            retry.is_none_or(|expected| *expected == win),
+            retry.is_none_or(|expected| *expected == win || title_change_only(expected, &win)),
             "Front window changed during capture"
         );
-        if private_window(&win)
-            || (incognito_shield_enabled()
-                && crate::navigation::is_browser(&win.app)
-                && unsafe {
-                    rd_window_private(
-                        win.pid as i32,
-                        win.bounds.x,
-                        win.bounds.y,
-                        win.bounds.w,
-                        win.bounds.h,
-                    )
-                })
-        {
+        let shield = if private_window(&win) {
+            PRIVATE
+        } else if incognito_shield_enabled() && crate::navigation::is_browser(&win.app) {
+            let b = win.bounds;
+            unsafe { rd_window_private(win.pid as i32, b.x, b.y, b.w, b.h) }
+        } else {
+            0
+        };
+        if let Err(blocked) = shield_verdict(shield) {
             self.release_capture();
-            bail!("Incognito or private window excluded");
+            return Err(blocked);
         }
         let mut frame = Frame {
             source: "Accessibility".into(),
@@ -256,6 +337,13 @@ impl Native {
             frame.jpeg.clear();
             frame.restricted = true;
         }
+        // Without an answer, a password field cannot be ruled out. Read words
+        // locally if needed, but keep the picture out of the frame.
+        let share = pixels && !ax.unread;
+        if ax.unread {
+            frame.jpeg.clear();
+        }
+        let mut mark = ax.mark();
         frame.document = ax.document;
         frame.x_page = ax.x_page;
         frame.targets = ax.targets;
@@ -265,7 +353,6 @@ impl Native {
             self.release_capture();
             bail!("Incognito or private window excluded");
         }
-        let mut incomplete = ax.partial || ax.changed;
         // A destroyed child may leave a transient empty layout. Allow one
         // short local re-read before OCR. Never replace a sensitive, truncated
         // or injected observation, or pair new controls with old pixels.
@@ -279,11 +366,14 @@ impl Native {
         {
             thread::sleep(Duration::from_millis(5));
             let current = selected()?;
-            if retry.is_none() && title_change_only(&win, &current) {
+            if !same_view(&win, &current) {
                 self.release_capture();
-                return self.scan_window(pixels, display, Some(&current));
+                ensure!(
+                    rescans > 0 && title_change_only(&win, &current),
+                    "Front window changed during capture"
+                );
+                return self.scan_window(pixels, display, Some(&current), rescans - 1);
             }
-            ensure!(current == win, "Front window changed during capture");
             let (retry, ms) = tree(&win);
             frame.clocks.ax_scan += ms;
             if retry.secure {
@@ -295,27 +385,21 @@ impl Native {
                 || !retry.targets.is_empty()
                 || !retry.values.is_empty()
             {
+                mark = retry.mark();
                 frame.document = retry.document;
                 frame.x_page = retry.x_page;
                 frame.targets = retry.targets;
                 frame.spans = retry.spans;
                 frame.field_values = retry.values;
-                incomplete = retry.partial || retry.changed;
             }
         }
-        if incomplete {
-            frame.source.push_str(" (partial)");
-        }
+        frame.source.push_str(mark);
         if !frame.restricted && needs_ocr(&frame) && (pixels || frame.x_page.text.is_empty()) {
-            match capture(&win, true, pixels) {
+            match capture(&win, true, share) {
                 Ok((pic, ms)) => {
                     frame.clocks.capture += ms;
-                    if !pic.digest.is_empty() {
-                        frame.observe_visual_digest(pic.digest);
-                    } else {
-                        frame.observe_visual(&pic.jpeg);
-                    }
-                    if pixels {
+                    frame.observe_visual_digest(pic.digest);
+                    if share {
                         frame.jpeg = pic.jpeg;
                     }
                     for word in pic.words {
@@ -331,21 +415,62 @@ impl Native {
         annotate(&mut frame);
         frame.index()?;
         let end = selected()?;
-        if end != win
-            && retry.is_none()
-            && title_change_only(&win, &end)
-            && !frame.restricted
-            && !frame.source.contains("(partial)")
-            && !private_frame(&frame)
-            && crate::guard::injection_region(&frame).is_none()
-        {
-            // Discard the entire scan. Never combine pixels or controls from two reads.
+        if !same_view(&win, &end) {
             self.release_capture();
-            return self.scan_window(pixels, display, Some(&end));
+            // Discard the entire scan. Never combine pixels or controls from two
+            // reads. A page often changes its title several times as it loads.
+            ensure!(
+                rescans > 0
+                    && title_change_only(&win, &end)
+                    && !frame.restricted
+                    && !private_frame(&frame)
+                    && crate::guard::injection_region(&frame).is_none(),
+                "Front window changed during capture"
+            );
+            return self.scan_window(pixels, display, Some(&end), rescans - 1);
         }
-        ensure!(end == win, "Front window changed during capture");
         Ok(frame)
     }
+}
+const RESCANS: u8 = 3;
+const PRIVATE: i32 = 1;
+/// Zero is the only answer that lets a scan continue.
+fn shield_verdict(answer: i32) -> Result<()> {
+    match answer {
+        0 => Ok(()),
+        PRIVATE => bail!("Incognito or private window excluded"),
+        _ => bail!(
+            "Couldn’t check whether this browser window is private, so nothing was read. Try again."
+        ),
+    }
+}
+/// A title without a leading activity symbol or unread count. Terminals animate
+/// the first and mail or chat pages update the second during a scan. A number
+/// anywhere else can name a different document, such as "report (2)".
+fn steady_title(title: &str) -> String {
+    fn after_count(s: &str) -> Option<&str> {
+        let tail = s.strip_prefix('(')?;
+        let digits = tail.bytes().take_while(u8::is_ascii_digit).count();
+        (1..=6).contains(&digits).then_some(())?;
+        tail[digits..].strip_prefix(") ")
+    }
+    let text = title.trim().trim_start_matches(|c: char| {
+        c.is_whitespace()
+            || matches!(c, '\u{2800}'..='\u{28ff}' | '\u{2720}'..='\u{274b}' | '\u{25a0}'..='\u{25ff}' | '·' | '•' | '*')
+    });
+    if let Some(rest) = text.strip_prefix("Inbox ").and_then(after_count) {
+        return format!("Inbox {}", rest.trim_start());
+    }
+    after_count(text).unwrap_or(text).trim().into()
+}
+/// The same window showing the same page. Only a counter or an activity symbol
+/// in its title may differ.
+fn same_view(before: &WindowInfo, after: &WindowInfo) -> bool {
+    before == after
+        || (title_change_only(before, after) && {
+            let title = steady_title(&before.title);
+            !title.is_empty() && title == steady_title(&after.title)
+        })
 }
 fn title_change_only(before: &WindowInfo, after: &WindowInfo) -> bool {
     before.id != 0
@@ -354,6 +479,133 @@ fn title_change_only(before: &WindowInfo, after: &WindowInfo) -> bool {
         && before.app == after.app
         && before.bounds == after.bounds
         && before.title != after.title
+}
+
+#[cfg(test)]
+fn titled(title: &str) -> WindowInfo {
+    WindowInfo {
+        id: 3,
+        pid: 1,
+        app: "Browser".into(),
+        title: title.into(),
+        ..Default::default()
+    }
+}
+#[test]
+fn counters_and_activity_symbols_do_not_look_like_another_page() {
+    for (before, after) in [
+        ("Inbox (3) - Mail", "Inbox (4) - Mail"),
+        ("Inbox (1) - Mail", "Inbox - Mail"),
+        ("(12) Chat", "Chat"),
+        ("⠋ build", "⠙ build"),
+        ("✳ build", "· build"),
+    ] {
+        assert!(same_view(&titled(before), &titled(after)), "{before}");
+        assert!(same_destination(&titled(before), &titled(after)));
+    }
+    for (before, after) in [
+        ("Inbox", "Private Browsing"),
+        ("Invoice 11", "Invoice 12"),
+        ("report (1).pdf", "report (2).pdf"),
+        ("Untitled (1) - Docs", "Untitled (2) - Docs"),
+        ("(3)", "(4)"),
+        ("⠋", "⠙"),
+        ("Loading", "Ready"),
+    ] {
+        assert!(!same_view(&titled(before), &titled(after)), "{before}");
+    }
+    let before = titled("(3) Chat");
+    let mut other = titled("(4) Chat");
+    other.id = 4;
+    assert!(!same_view(&before, &other));
+}
+#[test]
+fn a_suggestion_list_keeps_the_typing_destination_but_a_new_page_does_not() {
+    let win = titled("Search");
+    let mut list = titled("");
+    list.id = 9;
+    assert!(same_destination(&win, &list));
+    assert!(!same_destination(&win, &titled("Another page")));
+    list.pid = 2;
+    assert!(!same_destination(&win, &list));
+    let mut moved = win.clone();
+    moved.bounds.x += 5.;
+    assert!(!same_destination(&win, &moved));
+}
+#[test]
+fn only_a_verified_window_passes_the_private_check() {
+    assert!(shield_verdict(0).is_ok());
+    assert!(shield_verdict(1)
+        .unwrap_err()
+        .to_string()
+        .contains("Incognito or private"));
+    for unknown in [2, -1, 9] {
+        let text = shield_verdict(unknown).unwrap_err().to_string();
+        assert!(text.contains("nothing was read") && !text.contains("Incognito"));
+    }
+}
+#[test]
+fn capture_blames_permission_only_when_it_is_missing() {
+    let failed = |json: &str| {
+        let pixels: Pixels = serde_json::from_str(json).unwrap();
+        pixels.check().err().map(|e| e.to_string())
+    };
+    assert!(failed(r#"{"jpeg":"x","digest":"y","words":[]}"#).is_none());
+    assert!(failed(r#"{"error":"permission"}"#)
+        .unwrap()
+        .starts_with("Screen capture unavailable"));
+    for reason in ["window", "image", "later"] {
+        let text = failed(&format!(r#"{{"error":"{reason}"}}"#)).unwrap();
+        assert!(
+            !text.contains("ermission") && !text.contains("Screen"),
+            "{text}"
+        );
+    }
+}
+#[test]
+fn a_failed_read_is_not_an_empty_window_and_many_controls_are_not_a_cut_off_scan() {
+    let read = |json: &str| Tree::read(Some(json.as_bytes()));
+    assert!(read("not json").unread);
+    assert_eq!(
+        read(r#"{"unread":true,"partial":true}"#).mark(),
+        " (partial)"
+    );
+    assert_eq!(
+        read(r#"{"many_controls":true}"#).mark(),
+        " (partial) (many controls)"
+    );
+    for cut in ["partial", "changed"] {
+        let tree = read(&format!(r#"{{"{cut}":true,"many_controls":true}}"#));
+        assert_eq!(tree.mark(), " (partial)");
+    }
+    assert_eq!(read("{}").mark(), "");
+    // An app without windows for Accessibility is still read by OCR.
+    assert!(!Tree::read(None).unread && Tree::read(None).mark().is_empty());
+}
+#[test]
+fn keys_do_not_depend_on_what_covers_the_middle_of_the_window() {
+    for keys in [
+        Gesture::Enter,
+        Gesture::Shortcut {
+            key: "reload".into(),
+        },
+    ] {
+        assert!(!needs_pointer(&keys));
+    }
+    for pointer in [
+        Gesture::Click,
+        Gesture::Double,
+        Gesture::Scroll { lines: 1 },
+        Gesture::Drag {
+            to: Rect::default(),
+        },
+        Gesture::Type {
+            text: "x".into(),
+            submit: true,
+        },
+    ] {
+        assert!(needs_pointer(&pointer));
+    }
 }
 
 #[test]
@@ -484,7 +736,10 @@ impl DesktopDriver for Native {
                 let spawned = thread::Builder::new()
                     .name("physical-input".into())
                     .spawn(|| {
-                        unsafe { rd_listen(physical) };
+                        unsafe {
+                            rd_on_move(moved);
+                            rd_listen(physical)
+                        };
                         let (mu, cv) = &*LISTENER_STATE;
                         *mu.lock().unwrap() = false;
                         invalidate_perms_cache();
@@ -566,6 +821,9 @@ impl DesktopDriver for Native {
             }
         });
         Ok(())
+    }
+    fn observe_front_window(&self) -> Option<(u32, u64)> {
+        top().ok().map(|w| (w.pid, w.id))
     }
     fn focus(&self, win: &WindowInfo) -> Result<()> {
         ensure!(
@@ -983,7 +1241,11 @@ impl DesktopDriver for Native {
         }
         let (x, y) = action.target.rect.center();
 
-        check_hit(win, x, y)?;
+        if needs_pointer(&action.gesture) {
+            check_hit(win, x, y)?;
+        } else {
+            check_keys(win)?;
+        }
         let mouse = |kind, x, y, n| -> Result<()> {
             if kind != 1 {
                 check()?;
@@ -1062,6 +1324,7 @@ impl DesktopDriver for Native {
                 key(code, cmd, &[])?;
             }
             Gesture::Type { text, submit } => {
+                unsafe { rd_mark_focus(win.pid as i32) };
                 click(1)?;
                 if action.target.role == "GrokComposer" {
                     thread::sleep(Duration::from_millis(25));
@@ -1122,7 +1385,7 @@ impl DesktopDriver for Native {
                     return Ok(());
                 }
                 let focused = || {
-                    for pause in [0, 12, 28, 55, 110] {
+                    for pause in [0, 12, 28, 55, 110, 200, 400] {
                         if pause > 0 {
                             thread::sleep(Duration::from_millis(pause));
                         }
@@ -1136,14 +1399,7 @@ impl DesktopDriver for Native {
                     false
                 };
                 ensure!(focused(), "Typing destination is not a verified text field");
-                let current = top()?;
-                ensure!(
-                    current.id == win.id
-                        && current.pid == win.pid
-                        && current.bounds == win.bounds
-                        && (current.title.is_empty() || current.title == win.title),
-                    "Typing destination changed"
-                );
+                check_destination(win).context("Typing destination changed")?;
                 let mut batch = Vec::with_capacity(16);
                 let mut sent_chars = 0usize;
                 for ch in text.chars() {
@@ -1162,11 +1418,8 @@ impl DesktopDriver for Native {
                 }
                 if *submit {
                     thread::sleep(Duration::from_millis(18));
-                    let current = top()?;
-                    ensure!(
-                        current.id == win.id && current.pid == win.pid && focused(),
-                        "Typing destination changed before Enter"
-                    );
+                    check_destination(win).context("Typing destination changed before Enter")?;
+                    ensure!(focused(), "Typing destination changed before Enter");
                     key(36, false, &[])?;
                 }
             }

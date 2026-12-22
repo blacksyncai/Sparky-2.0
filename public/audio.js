@@ -199,16 +199,41 @@ export class Conversation {
       } else if (prefs.voice === 'duplex') {
         const [{ DuplexPeer }, info] = await Promise.all([import('./duplex.js'), joining])
         if (epoch !== this.epoch) return
-        const peer = (this.duplex = new DuplexPeer({
-          media,
-          send: this.send,
-          id: info.id,
-          receive: (event) => {
-            if (epoch === this.epoch) this.receive(event)
-          },
-        }))
-        await Promise.all([peer.start(), wait(WARM_MS - (performance.now() - warmAt))])
+        const connect = (id) => {
+          this.duplex = new DuplexPeer({
+            media,
+            send: this.send,
+            id,
+            socket: this.duplexSocket,
+            receive: (event) => {
+              if (epoch === this.epoch) this.receive(event)
+            },
+          })
+          return Promise.all([this.duplex.start(), wait(WARM_MS - (performance.now() - warmAt))])
+        }
+        try {
+          await connect(info.id)
+        } catch (error) {
+          if (!error?.unreachable || epoch !== this.epoch) throw error
+          // This network blocks WebRTC. An offered interaction cannot change
+          // transport, so replace it once and keep the socket for later calls.
+          this.duplexSocket = true
+          // The native microphone belongs to the call that is being replaced.
+          if (useInterface) throw Error('This network blocked the call. Start voice again to use another route.')
+          const blocked = this.duplex
+          this.duplex = null
+          await Promise.allSettled([blocked.end(), this.send('voice_close', { id: info.id })])
+          if (epoch !== this.epoch) return
+          const id = (this.id = crypto.randomUUID())
+          await this.send('voice_open', { id, service: prefs.voice })
+          if (epoch !== this.epoch) {
+            await this.send('voice_close', { id }).catch(() => {})
+            return
+          }
+          await connect(id)
+        }
         if (epoch !== this.epoch) return
+        const peer = this.duplex
         peer.setMuted(this.muted)
         this.meter = setInterval(() => {
           this.level = peer.sampleLevels()
@@ -230,13 +255,14 @@ export class Conversation {
         this.node = node
         const stream = (this.stream = new LiveInput((data) => {
           if (epoch !== this.epoch || this.muted) return
-          if (this.hold) this.sentDuringHold = true
+          this.unfinished = true
           this.send('voice_input', { id: this.id, kind: 'audio', value: bytes64(data) }).catch(() => {
             if (epoch === this.epoch) this.end('Audio channel closed')
           })
         }))
         node.port.onmessage = ({ data }) => {
-          if (epoch !== this.epoch || this.muted || this.workflowReceipt) return
+          // Realtime can be interrupted during its own spoken results.
+          if (epoch !== this.epoch || this.muted || (this.workflowReceipt && !realtime)) return
           const elapsed = performance.now() - warmAt
           if (!echoSafe(elapsed, !realtime && this.player.active())) return
           this.level = Math.min(1, Math.sqrt(data.reduce((sum, n) => sum + n * n, 0) / data.length) / 6000)
@@ -406,6 +432,9 @@ export class Conversation {
   }
   receive(e) {
     if (!this.open || (e.id && e.id !== this.id)) return
+    // An interrupted Gemini reply keeps arriving until its turn ends.
+    if (['turn', 'interrupt', 'tool'].includes(e.type) || e.mode === 'reconnecting')
+      this.replying = this.dropReply = false
     switch (e.type) {
       case 'duplex_event':
         this.duplex?.bridge(e.event)
@@ -419,7 +448,11 @@ export class Conversation {
           )
         break
       case 'audio':
-        if (this.player && !this.workflowReceipt && !this.holdingInput()) {
+        this.replying = true
+        if (this.dropReply) break
+        // The result of a later step waits for the current spoken result.
+        if (this.workflowReceipt && e.follow) this.workflowReceipt.next.push(e.data)
+        else if (this.player && !this.workflowReceipt && !this.holdingInput()) {
           this.player.push(e.data)
           if (!this.muted) this.update('Speaking')
         }
@@ -466,19 +499,25 @@ export class Conversation {
         break
     }
   }
-  playWorkflowReceipt({ data }) {
+  playWorkflowReceipt({ data, follow }) {
+    if (this.workflowReceipt && follow && data) this.workflowReceipt.next.push(data)
     if (this.workflowReceipt || this.holdingInput()) return
     if (!data || !this.player) {
       if (!this.muted) this.update('Listening')
       return
     }
-    const receipt = (this.workflowReceipt = {})
+    const receipt = (this.workflowReceipt = { next: [] })
     if (!this.muted) this.update('Speaking')
     this.player.push(data, true)
     this.player.afterPlayback(() => {
       if (this.workflowReceipt !== receipt) return
       this.workflowReceipt = null
-      if (this.open && !this.muted) this.update('Listening')
+      const listen = () => {
+        if (this.open && !this.muted) this.update('Listening')
+      }
+      if (!receipt.next.length) return listen()
+      for (const later of receipt.next) this.player.push(later, true)
+      this.player.afterPlayback(listen)
     })
   }
   cancelWorkflowReceipt() {
@@ -495,7 +534,12 @@ export class Conversation {
       this.fish.interrupt()
       return true
     }
+    if (this.duplex?.stopSpeaking?.()) {
+      if (!this.muted) this.update('Listening')
+      return true
+    }
     if (this.player?.active()) {
+      this.dropReply = !!this.replying && ['gemini', 'gemini4'].includes(this.service)
       this.player.stop()
       if (!this.muted) this.update('Listening')
       this.send('voice_input', { id: this.id, kind: 'interrupt', value: '' }).catch(() => {})
@@ -541,7 +585,12 @@ export class Conversation {
     this.changeMute(true).catch(() => {
       if (epoch === this.epoch) this.end('Microphone stopped')
     })
-    if (this.open && this.stream && this.sentDuringHold) {
+  }
+  // Muting stops the packets that a voice detector uses to hear silence.
+  // Close the turn, or a request spoken just before mute is never answered.
+  finishInput() {
+    const epoch = this.epoch
+    if (this.open && this.stream && this.unfinished) {
       // Realtime treats the Gemini end signal as cancel. Give its voice
       // detector a short, synthetic silence instead of any more mic audio.
       if (this.service === 'fish_realtime') {
@@ -560,7 +609,7 @@ export class Conversation {
         })
       }
     }
-    this.sentDuringHold = false
+    this.unfinished = false
   }
   async toggleMute() {
     if (this.hold) return this.releaseTalk()
@@ -589,6 +638,7 @@ export class Conversation {
       if (epoch !== this.epoch) return
       if (raw) raw.enabled = !muted
       this.muted = muted
+      if (muted) this.finishInput()
       this.update(muted ? 'Muted' : 'Listening')
     } catch (error) {
       // If a mute request fails, stop sending microphone audio.
@@ -604,7 +654,7 @@ export class Conversation {
     clearInterval(this.tail)
     clearTimeout(this.hold?.limit)
     this.hold = null
-    this.sentDuringHold = false
+    this.unfinished = this.replying = this.dropReply = false
     this.epoch++
     this.ready = false
     this.muted = false

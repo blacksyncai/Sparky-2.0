@@ -35,6 +35,32 @@ const accessMessages = {
   tool_input: 'The tool needs corrected arguments.',
 }
 
+// Every other stop code that voice.rs can send for a tool.
+const stopMessages = {
+  task_timeout: 'The task ran out of time. Check the screen before trying again.',
+  task_stopped: 'Task stopped.',
+  desktop_paused: 'Paused by mouse or keyboard input, or stopped.',
+  pause_timeout: 'The task was paused and timed out.',
+  desktop_running: 'Another desktop task is still running.',
+  approval_expired: 'The approval expired. Ask again to get a new card.',
+  approval_declined: 'Action declined.',
+  desktop_ambiguous: 'No single control matched. Name the button and its row or section.',
+  desktop_unclear: 'Say what to click, type or open.',
+  model_timeout: 'The execution model took too long.',
+  step_limit: 'Step limit reached. Check the screen for what was completed.',
+  window_changed: 'The window in front changed. Bring the target window to the front and try again.',
+  window_loading: 'The window is still loading. Try again in a moment.',
+  desktop_window: 'Open or select an app window first.',
+  desktop_unverified: 'Input sent once. Check the screen before repeating it.',
+  desktop_private: 'Private and protected windows are off limits.',
+  desktop_untrusted: 'Stopped. The screen contains untrusted instructions.',
+  desktop_mode: 'Choose a desktop mode first.',
+  desktop_covered: 'Something may cover that control. Move floating windows away and try again.',
+  desktop_changed: 'The target changed. Wait for the window to settle and try again.',
+  chrome_tab: 'Bring Chrome to the front and name one tab with a visible Close button.',
+  chrome_unverified: 'The tab closure was not confirmed. Check Chrome before trying again.',
+}
+
 export const voiceToolName = (name) => Object.hasOwn(names, name) ? names[name] : 'Tool'
 
 export function voiceLine(event) {
@@ -58,11 +84,16 @@ export function voiceLine(event) {
       ['inspect_screen', 'run_desktop_task'].includes(event.name) &&
       Object.hasOwn(accessMessages, event.receipt) &&
       accessMessages[event.receipt]
+    const reason =
+      !cancelled &&
+      Object.hasOwn(names, event.name) &&
+      Object.hasOwn(stopMessages, event.receipt) &&
+      stopMessages[event.receipt]
     return {
       ...item,
       tone: cancelled ? 'note' : 'stopped',
       glyph: cancelled ? 'stop-circle' : 'warning-circle',
-      text: access || label + (cancelled ? ' cancelled' : ' stopped'),
+      text: access || reason || label + (cancelled ? ' cancelled' : ' stopped'),
       ...(access ? { access: true } : {}),
     }
   }

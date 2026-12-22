@@ -203,6 +203,16 @@ impl<R: tokio::io::AsyncRead + Unpin> Reader<R> {
         }
     }
 }
+/// A desktop task may wait for several local reviews. Everything else is quick.
+fn patience(method: &str) -> Duration {
+    Duration::from_secs(if method == "tools/call" { 1800 } else { 180 })
+}
+#[test]
+fn a_reviewed_desktop_task_outlives_the_quick_request_limit() {
+    // Twelve steps, each with a full review window and a slow local model.
+    assert!(patience("tools/call") >= Duration::from_secs(12 * (45 + 100)));
+    assert_eq!(patience("tools/list"), Duration::from_secs(180));
+}
 // Process responses independently. A waiting proposal must never block a later stop.
 pub async fn pipe_rpc<R, W>(dir: &std::path::Path, reader: R, mut output: W) -> Result<()>
 where
@@ -222,7 +232,7 @@ where
         .no_proxy()
         .http1_only()
         .tcp_nodelay(true)
-        .timeout(Duration::from_secs(180))
+        .connect_timeout(Duration::from_secs(5))
         .build()?;
     let channel = Uuid::new_v4().to_string();
     ensure!(Uuid::parse_str(token).is_ok(), "Invalid local token");
@@ -265,6 +275,7 @@ where
                     continue;
                 }
                 let mut req=client.post(format!("http://127.0.0.1:{port}/mcp")).bearer_auth(token)
+                    .timeout(patience(method))
                     .header(mcp::CHANNEL,&channel)
                     .header("accept","application/json, text/event-stream");
                 if let Some(version)=v["params"]["_meta"][mcp::VERSION_KEY].as_str(){

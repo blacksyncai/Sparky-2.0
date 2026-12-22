@@ -284,6 +284,22 @@ fn command_text<'a>(goal: &'a str, whole: &'a str) -> Option<Command<'a>> {
     None
 }
 
+/// The stored request of a workflow the user asks to run by its name.
+pub(crate) fn named(goal: &str, saved: &[Workflow]) -> Option<String> {
+    static RUN: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(concat!(
+            r#"(?i)^(?:run|use|start|do|repeat|play) (?:(?:my|the|that|saved) )*(?:(?:workflow|routine) (?:called |named )?["“']?(?P<a>.+?)["”']?"#,
+            r#"|["“']?(?P<b>.+?)["”']? (?:workflow|routine))$"#
+        ))
+        .unwrap()
+    });
+    let found = RUN.captures(crate::utterance::core(goal))?;
+    let name = found.name("a").or_else(|| found.name("b"))?.as_str().trim();
+    let mut matches = saved.iter().filter(|w| w.name.eq_ignore_ascii_case(name));
+    let one = matches.next()?;
+    matches.next().is_none().then(|| one.request.clone())
+}
+
 fn terms(text: &str) -> BTreeSet<String> {
     static EXCLUDE_PINNED: LazyLock<regex::Regex> = LazyLock::new(|| {
         regex::Regex::new(r"(?i)\b(?:except(?: for)?|excluding|skip(?:ping)?|without) (?:(?:the|any|all) )?pinned\b").unwrap()
@@ -469,6 +485,18 @@ mod tests {
         ] {
             assert!(matched(goal, &library).is_none(), "{goal}");
         }
+        let name = library[0].name.clone();
+        for goal in [
+            format!("Run my {name} workflow"),
+            format!("use the workflow called {}", name.to_uppercase()),
+        ] {
+            assert_eq!(
+                named(&goal, &library).as_deref(),
+                Some(&*library[0].request)
+            );
+        }
+        assert!(named("Run my Unknown workflow", &library).is_none());
+        assert!(named(&format!("What is the {name} workflow"), &library).is_none());
         let ambiguous = [library[0].clone(), library[0].clone()];
         assert!(matched(&library[0].request, &ambiguous).is_none());
     }

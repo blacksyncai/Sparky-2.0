@@ -238,13 +238,13 @@ static DOMAIN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)^(?:[a-z0-9][a-z0-9-]*\.)+[a-z]{2,}(?:[/?#][^\s]*)?$").unwrap()
 });
 static MORE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\b(?:then|afterwards|unless|before|after that|followed by|and (?:also |then )?(?:click|type|like|hit|select|copy|post|send|subscribe|share|save|press|comment|delete|download|open|play|watch|summari[sz]e|report|extract|tell|make|create))\b|[;\r\n]").unwrap()
+    Regex::new(r"(?i)\b(?:then|afterwards|unless|before|after that|followed by|and (?:also |then )?(?:click|type|like|hit|select|copy|post|send|subscribe|share|save|press|comment|delete|download|open|play|watch|pause|mute|unmute|scroll|turn (?:on|off|up|down)|summari[sz]e|report|extract|tell|make|create))\b|[;\r\n]").unwrap()
 });
 static DATA: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b(?:firecrawl|scrape|csv|dataset|spreadsheet|research sources|collect (?:all|the)|export to)\b").unwrap()
 });
 static GOOGLE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)^(?:(?:go (?:on|to) |open )?google (?:and )?(?:(?:search|look) (?:for |up )?)?|(?:go )?search (?:on )?google (?:for )?|(?:go )?(?:search (?:for )?|look up )(.+) on google$)(.*)$").unwrap()
+    Regex::new(r"(?i)^(?:(?P<visit>go (?:on|to) |open )?google (?:and )?(?P<verb>(?:search|look) (?:for |up )?)?|(?:go )?search (?:on )?google (?:for )?|(?:go )?(?:search (?:for )?|look up )(?P<before>.+) on google$)(?P<after>.*)$").unwrap()
 });
 
 pub(crate) fn without_prefix(input: &str) -> std::borrow::Cow<'_, str> {
@@ -392,7 +392,9 @@ pub(crate) fn x_search(input: &str) -> Option<Navigation> {
     static SEARCH: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(
             r"(?i)^(?:search|look)(?: on| up on)? (?:twitter|x|x\.com)(?: for)?(?: posts?| tweets?)?(?: about| on| for)? (?<a>.+)$",
-            r"|^search (?:for )?(?<b>.+) on (?:twitter|x|x\.com)$"
+            r"|^search (?:for )?(?<b>.+) on (?:twitter|x|x\.com)$",
+            r"|^(?:open(?: up)?|go (?:to|on|onto)|visit|pull up|launch|switch to) (?:twitter(?:\.com)?|x(?:\.com)?),? (?:and )?(?:search|look)(?: for| up)? (?<c>.+)$",
+            r"|^(?:look up|find(?: me)?|pull up) (?<d>.+) on (?:twitter|x|x\.com)$"
         ))
         .unwrap()
     });
@@ -403,8 +405,23 @@ pub(crate) fn x_search(input: &str) -> Option<Navigation> {
     if text.contains(['\r', '\n']) || RESEARCH.is_match(text) {
         return None;
     }
+    // "Find the tweet I liked on X" points at one thing the user has seen.
+    static POINTED: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)^(?:my|this|that|these|those|it|them)\b|\b(?:posts?|tweets?|threads?)\b")
+            .unwrap()
+    });
     let found = SEARCH.captures(text)?;
-    let terms = found.name("a").or_else(|| found.name("b"))?.as_str().trim();
+    if found
+        .name("d")
+        .is_some_and(|d| POINTED.is_match(d.as_str()))
+    {
+        return None;
+    }
+    let terms = ["a", "b", "c", "d"]
+        .iter()
+        .find_map(|name| found.name(name))?
+        .as_str()
+        .trim();
     if terms.is_empty() || terms.len() > 200 {
         return None;
     }
@@ -476,6 +493,11 @@ pub fn parse(input: &str) -> Option<Navigation> {
     if FILE_NAME.is_match(raw) {
         return None;
     }
+    if open.is_some() && matches!(raw.to_ascii_lowercase().as_str(), "twitter" | "twitter.com") {
+        let mut nav = Navigation::web("https://x.com/", browser);
+        nav.label = "X".into();
+        return Some(nav);
+    }
     if raw.starts_with("https://") || raw.starts_with("http://") || DOMAIN.is_match(raw) {
         if raw.contains(char::is_whitespace) {
             return None;
@@ -534,6 +556,15 @@ pub fn parse(input: &str) -> Option<Navigation> {
             "reddit" => "https://www.reddit.com/",
             "linkedin" => "https://www.linkedin.com/",
             "google docs" => "https://docs.google.com/",
+            "google sheets" => "https://docs.google.com/spreadsheets/",
+            "google slides" => "https://docs.google.com/presentation/",
+            "google maps" => "https://www.google.com/maps",
+            "google meet" => "https://meet.google.com/",
+            "google photos" => "https://photos.google.com/",
+            "google translate" => "https://translate.google.com/",
+            "google keep" => "https://keep.google.com/",
+            "google news" => "https://news.google.com/",
+            "youtube music" => "https://music.youtube.com/",
             _ => "",
         };
         if !site.is_empty() {
@@ -556,11 +587,30 @@ pub fn parse(input: &str) -> Option<Navigation> {
     static WEB_SEARCH: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?i)^(?:search(?: the web)?(?: for)?|look up) (.+)$").unwrap()
     });
-    if let Some(m) = GOOGLE
-        .captures(&q)
-        .or_else(|| browser.and_then(|_| WEB_SEARCH.captures(&q)))
-    {
-        let terms = m.get(1).or_else(|| m.get(2))?.as_str().trim();
+    let google = GOOGLE.captures(&q);
+    // "Open Google in a new tab" and "Google is down" are not searches.
+    static GOOGLE_STATE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)^google (?:isn['’]t|won['’]t|doesn['’]t|is (?:not|down|broken|slow|frozen|stuck))\b")
+            .unwrap()
+    });
+    if google.as_ref().is_some_and(|m| {
+        m.name("verb").is_none()
+            && (GOOGLE_STATE.is_match(&q)
+                || m.name("visit").is_some()
+                    && m.name("after").is_some_and(|after| {
+                        crate::youtube::continues_a_task(after.as_str())
+                            || after.as_str().to_ascii_lowercase().contains(" and ")
+                    }))
+    }) {
+        return None;
+    }
+    if let Some(m) = google.or_else(|| browser.and_then(|_| WEB_SEARCH.captures(&q))) {
+        let terms = ["before", "after"]
+            .iter()
+            .find_map(|name| m.name(name))
+            .or_else(|| m.get(1))?
+            .as_str()
+            .trim();
         if terms.is_empty() {
             return None;
         }
@@ -609,17 +659,86 @@ pub fn same_app(expected: &str, actual: &str) -> bool {
             "msedge" => "microsoft edge".into(),
             "brave" => "brave browser".into(),
             "calculatorapp" | "calc" => "calculator".into(),
+            "code" => "visual studio code".into(),
+            "zoom" => "zoom.us".into(),
+            "word" | "winword" => "microsoft word".into(),
+            "excel" => "microsoft excel".into(),
+            "powerpoint" | "powerpnt" => "microsoft powerpoint".into(),
+            "mspaint" => "paint".into(),
+            "explorer" => "file explorer".into(),
+            "teams" | "ms-teams" => "microsoft teams".into(),
             _ => name.to_string(),
         }
     };
     normalize(expected) == normalize(actual)
+}
+
+/// Whether the request itself names `app`, in any spelling Hover knows.
+/// "Copy this then open Chrome" names Google Chrome. An app that would only
+/// be a sensible way to do the task is not named.
+pub(crate) fn names_app(goal: &str, app: &str) -> bool {
+    let words: Vec<_> = goal
+        .split_whitespace()
+        .map(|word| word.trim_matches(|c: char| !c.is_alphanumeric()))
+        .collect();
+    (0..words.len()).any(|start| {
+        (1..=4usize.min(words.len() - start)).any(|len| {
+            let name = words[start..start + len].join(" ");
+            if name.is_empty() {
+                return false;
+            }
+            // These names are also ordinary words: "type the word hello",
+            // "zoom in", "fix the code". Require a verb or preposition that
+            // points at an app.
+            let everyday = matches!(
+                name.to_ascii_lowercase().as_str(),
+                "code" | "word" | "excel" | "paint" | "teams" | "explorer" | "zoom"
+            );
+            if everyday {
+                let app_noun = words
+                    .get(start + len)
+                    .is_some_and(|next| next.eq_ignore_ascii_case("app"));
+                let pointed = words[..start].last().is_some_and(|before| {
+                    matches!(
+                        before.to_ascii_lowercase().as_str(),
+                        "open"
+                            | "up"
+                            | "launch"
+                            | "start"
+                            | "focus"
+                            | "use"
+                            | "using"
+                            | "to"
+                            | "in"
+                            | "into"
+                            | "on"
+                            | "with"
+                    )
+                });
+                if !app_noun && !pointed {
+                    return false;
+                }
+            }
+            application(&name).is_some_and(|known| same_app(known, app)) || same_app(&name, app)
+        })
+    })
 }
 /// Local verification only. Never send an address bar or unrelated tabs to a provider.
 pub fn same_page(expected: &str, actual: &str) -> bool {
     let (Ok(a), Ok(b)) = (Url::parse(expected), Url::parse(actual)) else {
         return false;
     };
-    if a.origin() != b.origin() {
+    // Sites move between the bare and the www. address, and from http to
+    // https, before the page appears. Any other host is another site.
+    let site = |url: &Url| {
+        let host = url.host_str()?;
+        let bare = host.strip_prefix("www.").filter(|rest| rest.contains('.'));
+        Some((bare.unwrap_or(host).to_owned(), url.port()))
+    };
+    if site(&a).is_none()
+        || site(&a) != site(&b)
+        || !(a.scheme() == b.scheme() || a.scheme() == "http" && b.scheme() == "https")
+    {
         return false;
     }
     // Bare root destinations (e.g. Gmail, Drive, Docs, Calendar, LinkedIn)
@@ -627,10 +746,28 @@ pub fn same_page(expected: &str, actual: &str) -> bool {
     if a.path() == "/" && a.query().is_none() && a.fragment().is_none() {
         return true;
     }
-    if a.path() != b.path() || a.fragment() != b.fragment() {
+    let path = |url: &Url| {
+        let path = url.path();
+        path.strip_suffix('/').unwrap_or(path).to_owned()
+    };
+    // The home pages of Google Maps, Sheets and Slides add an account or a
+    // map position to their own address.
+    let home = matches!(
+        (a.host_str(), path(&a).as_str()),
+        (Some("www.google.com"), "/maps")
+            | (Some("docs.google.com"), "/spreadsheets" | "/presentation")
+    ) && a.query().is_none();
+    if home
+        && path(&b).strip_prefix(&path(&a)).is_some_and(|rest| {
+            rest.is_empty() || rest.starts_with("/u/") || rest.starts_with("/@")
+        })
+    {
+        return true;
+    }
+    if path(&a) != path(&b) || a.fragment() != b.fragment() {
         return false;
     }
-    if a.host_str() == Some("www.youtube.com") {
+    if matches!(a.host_str(), Some("www.youtube.com" | "youtube.com")) {
         let key = match a.path() {
             "/watch" => "v",
             "/results" => "search_query",
@@ -865,6 +1002,164 @@ mod tests {
             assert!(parse(goal).is_none(), "{goal}");
         }
         assert_eq!(parse("open chrome").unwrap().target(), "Google Chrome");
+    }
+    #[test]
+    fn a_site_name_without_a_search_verb_is_never_a_search() {
+        for goal in [
+            "open YouTube and pause the video",
+            "open YouTube in a new tab",
+            "open YouTube on my second monitor",
+            "go to YouTube and scroll down",
+            "YouTube is not loading",
+            "search YouTube for cats and pause the video",
+            "open Google in a new tab",
+            "go to Google Maps and search for coffee",
+            "Google is down",
+        ] {
+            assert!(parse(goal).is_none(), "{goal}");
+        }
+        for (goal, target) in [
+            ("open Google Maps", "https://www.google.com/maps"),
+            (
+                "open Google Sheets",
+                "https://docs.google.com/spreadsheets/",
+            ),
+            ("go to Google Meet", "https://meet.google.com/"),
+            ("open YouTube Music", "https://music.youtube.com/"),
+            ("open Google cats", "https://www.google.com/search?q=cats"),
+            (
+                "google is coffee healthy",
+                "https://www.google.com/search?q=is+coffee+healthy",
+            ),
+            (
+                "search YouTube for in the end",
+                "https://www.youtube.com/results?search_query=in+the+end",
+            ),
+            (
+                "YouTube lunar eclipse",
+                "https://www.youtube.com/results?search_query=lunar+eclipse",
+            ),
+        ] {
+            let nav = parse(goal).unwrap_or_else(|| panic!("{goal}"));
+            assert_eq!(nav.target(), target, "{goal}");
+        }
+    }
+    #[test]
+    fn twitter_opens_and_searches_x_itself() {
+        for (goal, target) in [
+            ("Pull up Twitter", "https://x.com/"),
+            ("open twitter.com", "https://x.com/"),
+            ("Pull up x.com", "https://x.com"),
+            (
+                "Open Twitter and search for the Raptors game",
+                "https://x.com/search?q=the+Raptors+game",
+            ),
+            ("Go to X and search for cats", "https://x.com/search?q=cats"),
+            (
+                "Look up Elon Musk on Twitter",
+                "https://x.com/search?q=Elon+Musk",
+            ),
+            ("Pull up NASA on X", "https://x.com/search?q=NASA"),
+        ] {
+            let nav = parse(goal).unwrap_or_else(|| panic!("{goal}"));
+            assert_eq!(nav.target(), target, "{goal}");
+        }
+        for goal in [
+            "Find my bookmarks on X",
+            "Find the tweet I liked on Twitter",
+            "Open Twitter and search for cats then like the first one",
+        ] {
+            assert!(x_search(goal).is_none(), "{goal}");
+        }
+    }
+    #[test]
+    fn a_site_may_move_to_its_www_or_https_address_but_not_to_another_host() {
+        for (wanted, actual) in [
+            ("https://nytimes.com", "https://www.nytimes.com/"),
+            ("https://www.notion.com/", "https://notion.com/"),
+            ("http://example.org/docs", "https://example.org/docs/"),
+            (
+                "https://youtube.com/watch?v=abcdefgh123",
+                "https://www.youtube.com/watch?v=abcdefgh123&t=1",
+            ),
+            (
+                "https://www.google.com/maps",
+                "https://www.google.com/maps/@43.6,-79.3,12z",
+            ),
+            (
+                "https://docs.google.com/spreadsheets/",
+                "https://docs.google.com/spreadsheets/u/0/",
+            ),
+        ] {
+            assert!(same_page(wanted, actual), "{wanted} {actual}");
+        }
+        for (wanted, actual) in [
+            ("https://nytimes.com", "https://nytimes.com.evil.com/"),
+            ("https://nytimes.com", "https://m.nytimes.com/"),
+            ("https://nytimes.com", "http://nytimes.com/"),
+            ("https://example.org:8443/", "https://example.org/"),
+            ("https://example.org/docs", "https://example.org/docs/login"),
+            ("https://example.org/a?b=1", "https://example.org/a?b=2"),
+            ("https://www.com/", "https://com/"),
+            (
+                "https://docs.google.com/spreadsheets/",
+                "https://docs.google.com/spreadsheets/d/private",
+            ),
+        ] {
+            assert!(!same_page(wanted, actual), "{wanted} {actual}");
+        }
+    }
+    #[test]
+    fn process_and_display_names_are_the_same_app() {
+        for (a, b) in [
+            ("Visual Studio Code", "Code"),
+            ("zoom.us", "Zoom"),
+            ("Microsoft Word", "Word"),
+            ("Microsoft Word", "WINWORD.EXE"),
+            ("Microsoft Excel", "Excel"),
+            ("Microsoft Excel", "EXCEL.EXE"),
+            ("Microsoft PowerPoint", "PowerPoint"),
+            ("Microsoft PowerPoint", "POWERPNT.EXE"),
+            ("Paint", "mspaint.exe"),
+            ("File Explorer", "explorer.exe"),
+            ("Microsoft Teams", "ms-teams.exe"),
+            ("Microsoft Teams", "teams.exe"),
+        ] {
+            assert!(same_app(a, b) && same_app(b, a), "{a} {b}");
+        }
+        for (a, b) in [
+            ("Microsoft Word", "Microsoft Excel"),
+            ("Visual Studio Code", "Visual Studio"),
+            ("Visual Studio Code", "Xcode"),
+            ("File Explorer", "Internet Explorer"),
+            ("Paint", "Paint 3D"),
+        ] {
+            assert!(!same_app(a, b), "{a} {b}");
+        }
+    }
+    #[test]
+    fn a_request_names_an_app_only_when_it_says_so() {
+        for (goal, app) in [
+            ("Copy this then open Chrome", "Google Chrome"),
+            ("Type hello, then switch to VS Code", "Visual Studio Code"),
+            ("open Notes, type hello and open Zoom.", "zoom.us"),
+            ("Paste it into Word", "Microsoft Word"),
+            ("Copy the total to the Excel app", "Microsoft Excel"),
+            ("put it in “Obsidian”", "Obsidian"),
+            ("then open Some Local Tool", "Some Local Tool"),
+        ] {
+            assert!(names_app(goal, app), "{goal} {app}");
+        }
+        for (goal, app) in [
+            ("Look up flights to Lisbon", "Google Chrome"),
+            ("Type the word hello", "Microsoft Word"),
+            ("Zoom in on the chart", "zoom.us"),
+            ("Fix the code in this window", "Visual Studio Code"),
+            ("open Chrome", "Safari"),
+            ("", "Safari"),
+        ] {
+            assert!(!names_app(goal, app), "{goal} {app}");
+        }
     }
     #[test]
     fn url_confirmation_requires_the_requested_video_or_query() {

@@ -408,33 +408,12 @@ pub fn task_route(goal: &str, v: &Value) -> Result<(Lane, bool, Usage)> {
     let plan = noul(&a["needs_frontier_plan"])? > 0.5;
     let usage = usage(v)?;
     if conf < 0.5 {
-        // A tie between services is not a failed request. Let the selected
-        // execution model plan explicit controls. Never infer an external
-        // action from a low-confidence classification alone.
-        let text = crate::controls::command(goal).to_lowercase();
-        let action = [
-            "open ",
-            "click ",
-            "type ",
-            "navigate ",
-            "switch ",
-            "scroll ",
-            "select ",
-            "go to ",
-            "launch ",
-        ]
-        .iter()
-        .any(|v| text.starts_with(v))
-            || ([
-                "create ", "make ", "start ", "use ", "find ", "send ", "add ",
-            ]
-            .iter()
-            .any(|v| text.starts_with(v))
-                && [" in ", " on ", " with ", " to ", " and "]
-                    .iter()
-                    .any(|v| text.contains(v)));
-        if action {
-            return Ok((Lane::DesktopReflex, true, usage));
+        // A tie between services is not a failed request. Treat it as if no
+        // answer came: clear conversation is answered, and other requests go
+        // to the planner, whose steps are still checked and reviewed.
+        let (lane, plan) = crate::engine::keyword_route(goal);
+        if lane == Lane::DesktopReflex {
+            return Ok((lane, plan, usage));
         }
         return Ok((Lane::VoiceAnswerOnly, false, usage));
     }

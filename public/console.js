@@ -194,6 +194,7 @@ export function consoleUI(ctx) {
     if (text) parts.push(`<div class="answer-copy markdown-message">${renderMarkdown(plain(text))}</div>`)
     const hint = extra.errorId ? desktopHint(text) : ''
     if (hint) parts.push(`<div class="stop-help">${safe(hint)}</div>`)
+    if (extra.fixes) parts.push(`<div class="button-row">${extra.fixes}</div>`)
     if (extra.listing)
       parts.push(
         `<button type="button" class="soft" data-action="open-product" data-listing="${safe(extra.listing)}">Open listing</button>`,

@@ -203,7 +203,7 @@ const fixtures = (opts = 'light') => {
           resolveLogin = () => {
             lab.signed.add(data.name + '/' + data.draft[data.name + '_profile'])
             pendingLogin = null
-            resolve({ ok: true })
+            resolve({ ok: true, notice: lab.loginNotice })
           }
           rejectLogin = () => {
             pendingLogin = null
@@ -268,6 +268,9 @@ const fixtures = (opts = 'light') => {
             })),
           ],
         }
+      if (op === 'voice_toggle' && lab.holdVoice)
+        return new Promise((resolve, reject) => { lab.voiceAnswer = { resolve, reject } })
+      if (op === 'key' && lab.keyFailure) throw Error(lab.keyFailure)
       if (op === 'list_models') return { models: ['local/first', 'local/second'] }
       if (op === 'test_provider') {
         if (data.draft.vessel === 'anthropic') throw Error('Messages API returned 401 Unauthorized')
@@ -853,6 +856,22 @@ const run = async (engine) => {
         assert.equal((await calls('run')).length, 0)
         assert.equal((await calls('permission')).length, 0)
         await snap('setup-missing')
+        assert(await page.isHidden('#model-needed'))
+        const needs = 'Add a Google API key, or choose another model in Connections'
+        await page.evaluate((needs) => {
+          lab.state.needs = needs
+          lab.fire('settings', lab.state)
+        }, needs)
+        assert.equal(await page.innerText('#model-hint'), needs)
+        await snap('model-needed')
+        await click('#model-needed button')
+        assert(await page.isVisible('#settings-planner'))
+        await tab('session')
+        await page.evaluate(() => {
+          lab.state.needs = ''
+          lab.fire('settings', lab.state)
+        })
+        assert(await page.isHidden('#model-needed'))
         assert.equal(await page.locator('#setup [data-perm]').count(), 2)
         await click('#setup [data-perm=accessibility]')
         assert.equal((await calls('permission')).at(-1).data.kind, 'accessibility')
@@ -923,6 +942,65 @@ const run = async (engine) => {
         await emit('run_error', { req_id: 'blocked-window', message: 'A different app is covering this control' })
         assert.match(await page.locator('#answer .stop-help').innerText(), /overlapping panels/)
         await snap('covered-control-help')
+        // A failed or stopped request can go back into the field, never straight to a run.
+        for (const [id, message] of [['lost-request', 'Connect google in Connections'], ['stopped-request', 'Stopped']]) {
+          const runs = (await calls('run')).length
+          await emit('request', { req_id: id, goal: 'Summarize this page' })
+          await emit('run_error', { req_id: id, message })
+          assert.equal(await page.locator('#answer [data-action=connections]').count(), id === 'lost-request' ? 1 : 0)
+          if (id === 'lost-request') await snap('failed-request')
+          await click('#answer [data-action=edit-request]')
+          assert.equal(await page.inputValue('#goal'), 'Summarize this page')
+          assert.equal((await calls('run')).length, runs)
+          await page.fill('#goal', '')
+        }
+        await emit('request', { req_id: 'redacted', goal: 'Email [address]' })
+        await emit('run_error', { req_id: 'redacted', message: 'The model timed out' })
+        assert.equal(await page.locator('#answer [data-action=edit-request]').count(), 0)
+        await page.evaluate(() => {
+          lab.previousVoice = lab.state.prefs.voice
+          lab.state.prefs.voice = 'gemini'
+          lab.holdVoice = true
+          lab.fire('settings', lab.state)
+        })
+        const callsBefore = (await calls('voice_toggle')).length
+        await page.locator('.talk .mic').dblclick()
+        assert.deepEqual((await calls('voice_toggle')).slice(callsBefore).map(c => c.data), [{ want: 'start' }])
+        assert.equal(await page.innerText('.welcome .status'), 'Starting voice')
+        assert.equal(await page.getAttribute('.talk .mic', 'aria-label'), 'Cancel voice start')
+        await snap('voice-starting')
+        const micReason = 'No microphone was found. Connect one, then start voice again.'
+        await page.evaluate((reason) => lab.voiceAnswer.reject(reason), micReason)
+        await page.waitForFunction((reason) => document.querySelector('#notice').textContent === reason, micReason)
+        assert.equal(await page.getAttribute('.talk .mic', 'aria-label'), 'Start voice')
+        await page.locator('.talk .mic').click()
+        await page.waitForTimeout(850)
+        await page.locator('.talk .mic').click()
+        assert.deepEqual((await calls('voice_toggle')).at(-1).data, { want: 'end' })
+        await page.evaluate(() => { lab.holdVoice = false; lab.voiceAnswer.resolve({}) })
+        await page.waitForFunction(() => document.querySelector('.talk .mic').getAttribute('aria-label') === 'Start voice')
+        await emit('voice_state', { active: true, id: 'dropped' })
+        await emit('voice_state', { active: false, id: 'dropped' })
+        await emit('voice', { type: 'ended', id: 'dropped', error: true, message: 'Gemini disconnected' })
+        assert.equal(await page.innerText('#notice'), 'Gemini disconnected')
+        await tab('connections')
+        const spaceCalls = (await calls('voice_toggle')).length
+        await page.evaluate(() => document.activeElement?.blur())
+        await page.keyboard.press('Space')
+        await click('[data-panel=permissions]')
+        await page.keyboard.press('Space')
+        assert.equal((await calls('voice_toggle')).length, spaceCalls)
+        await click('[data-panel=planner]')
+        await tab('session')
+        await page.evaluate(() => document.activeElement?.blur())
+        await page.keyboard.press('Space')
+        assert.equal((await calls('voice_toggle')).length, spaceCalls + 1)
+        await page.evaluate(() => {
+          lab.state.prefs.voice = lab.previousVoice
+          lab.fire('settings', lab.state)
+          document.querySelector('#notice').hidden = true
+        })
+        await click('[data-log="actions"]')
         await action('details-pane')
         await action('replay')
         await action('replay')
@@ -995,9 +1073,11 @@ const run = async (engine) => {
               Object.defineProperty(navigator, 'mediaDevices', {
                 configurable: true,
                 value: {
-                  enumerateDevices: async () => [],
+                  enumerateDevices: async () => lab.granted
+                    ? [{ kind: 'audioinput', deviceId: 'usb', label: 'USB microphone' }] : [],
                   getUserMedia: async () => {
                     if (lab.deny) throw new DOMException('Denied', 'NotAllowedError')
+                    lab.granted = true
                     return { getTracks: () => [track], getAudioTracks: () => [track] }
                   },
                 },
@@ -1022,6 +1102,7 @@ const run = async (engine) => {
             await page.locator('#notice').waitFor({ state: 'hidden' })
             await click('#check-input')
             await page.waitForSelector('.mic-level[aria-valuenow="63"]')
+            await page.waitForFunction(() => document.querySelector('#mic option[value=usb]')?.textContent === 'USB microphone')
             await snap('mic-check')
             await click('#check-input')
             assert.equal(await page.evaluate(() => lab.stopCount), 1)
@@ -1045,6 +1126,21 @@ const run = async (engine) => {
             await page.locator('#settings-permissions .group').first().screenshot({
               path: join(out, name + '-desktop-access.png'), animations: 'disabled',
             })
+            await page.evaluate(() => {
+              lab.state.permissions.capture = false
+              lab.fire('settings', lab.state)
+            })
+            assert.match(await page.innerText('#permission-capture'), /quit and reopen/)
+            assert(await page.isHidden('#capture-restart'))
+            await click('[data-permission=capture]')
+            await page.waitForSelector('#capture-restart')
+            await page.locator('#capture-restart').scrollIntoViewIfNeeded()
+            await snap('capture-restart')
+            await page.evaluate(() => {
+              lab.state.permissions.capture = true
+              lab.fire('settings', lab.state)
+            })
+            assert(await page.isHidden('#capture-restart'))
             for (const [canReveal, monitor, visible] of [[true, false, true], [false, false, false], [true, true, false]]) {
               await page.evaluate(([canReveal, monitor]) => {
                 lab.state.can_reveal = canReveal
@@ -1103,8 +1199,23 @@ const run = async (engine) => {
               await snap('accounts-' + w)
             }
             await page.setViewportSize({ width, height })
+            // Choosing an account saves it, unless the form holds other edits.
             await click('[data-use=codex]')
+            await page.waitForFunction(() => lab.state.prefs.vessel === 'codex')
             assert(await page.isDisabled('[data-use=codex]'))
+            assert.equal(await page.innerText('[data-use=codex]'), 'Selected')
+            await page.selectOption('#planner', 'claude')
+            await page.fill('#claude_model', 'draft')
+            const savesBefore = (await calls('prefs')).length
+            await page.selectOption('#planner', 'gemini')
+            await click('[data-use=codex]')
+            assert.equal((await calls('prefs')).length, savesBefore)
+            await page.selectOption('#planner', 'gemini')
+            await click('[data-use=claude]')
+            assert.equal(await page.innerText('[data-use=claude]'), 'Save to use')
+            await snap('connections-save-to-use')
+            await action('discard')
+            await page.waitForSelector('#discard-settings', { state: 'hidden' })
             await page.selectOption('#codex_preset','astra_fast')
             assert(await page.isHidden('#codex_model'))
             assert(await page.isVisible('#speed-hint'))
@@ -1113,8 +1224,10 @@ const run = async (engine) => {
             assert(await page.isVisible('#codex_model'))
             assert(await page.isEnabled('[data-use=claude]'))
             await click('[data-use=claude]')
+            await click('.save-bar .primary')
+            await page.waitForFunction(() => lab.state.prefs.vessel === 'claude')
             assert(await page.isDisabled('[data-use=claude]'))
-            await action('discard')
+            await page.waitForSelector('#discard-settings', { state: 'hidden' })
           }
           if (p === 'voice') {
             for (const service of ['gemini', 'duplex', 'gemini4']) {
@@ -1325,6 +1438,8 @@ const run = async (engine) => {
         await click('[data-login=claude]')
         await click('#one-time summary')
         await snap('providers-sign-in')
+        const switched = 'Hover now uses Claude CLI, because Local was not ready. You can change this in Connections.'
+        await page.evaluate((notice) => { lab.loginNotice = notice }, switched)
         await page.fill('#sign-in-code', 'fixture')
         await click('[data-auth=code]')
         await page.waitForSelector('#login-stage', { state: 'hidden' })
@@ -1332,6 +1447,7 @@ const run = async (engine) => {
         await page.waitForFunction(() =>
           document.querySelector('#claude-auth').innerText.includes('Signed in'),
         )
+        await page.waitForFunction((notice) => document.querySelector('#notice').textContent === notice, switched)
         assert.equal((await calls('prefs')).length, saveCount)
         await click('#local_only + .switch')
         assert.equal(await page.inputValue('#planner'), 'local')
@@ -1347,14 +1463,37 @@ const run = async (engine) => {
         await page.selectOption('#planner', 'gemini')
         await page.evaluate(() => {
           lab.state.settings_id = 'different'
+          lab.state.prefs.vessel = 'anthropic'
           lab.fire('settings', lab.state)
         })
+        assert.match(await page.innerText('#save-hint'), /Discard this draft/)
         await click('.save-bar .primary')
-        assert.equal(await page.inputValue('#vessel'), 'claude')
+        assert.equal(await page.inputValue('#vessel'), 'anthropic')
         await action('discard')
+        // A field changed only elsewhere joins the draft instead of blocking it.
+        await page.waitForSelector('#discard-settings', { state: 'hidden' })
+        await page.fill('#budget', '2')
+        await page.evaluate(() => {
+          lab.state.settings_id = 'connected-elsewhere'
+          lab.state.prefs.vessel = 'claude'
+          lab.fire('settings', lab.state)
+        })
+        assert.equal(await page.inputValue('#planner'), 'claude')
+        assert.equal(await page.innerText('#save-hint'), 'Unsaved changes')
+        await click('.save-bar .primary')
+        await page.waitForFunction(() => lab.state.prefs.budget === 2)
+        assert.equal(await page.evaluate(() => lab.state.prefs.vessel), 'claude')
+        await page.waitForSelector('#discard-settings', { state: 'hidden' })
         await page.selectOption('#planner', 'codex')
         await page.selectOption('#codex_preset','standard')
         await page.fill('#codex_model', 'example-model')
+        // A mode change elsewhere is not on this form, so the draft can still be saved.
+        await page.evaluate(() => {
+          lab.state.settings_id = 'mode-changed'
+          lab.state.prefs.control_mode = 'yolo'
+          lab.fire('settings', lab.state)
+        })
+        assert.equal(await page.innerText('#save-hint'), 'Unsaved changes')
         await click('.save-bar .primary')
         await page.waitForFunction(() => lab.state.prefs.vessel === 'codex')
         assert.equal(await page.inputValue('#vessel'), 'codex')
@@ -1397,6 +1536,17 @@ const run = async (engine) => {
         await snap('credential')
         await click('#cancel-key')
         await page.waitForSelector('#credential', { state: 'detached' })
+        await click('[data-key="google"]')
+        await page.evaluate(() => { lab.keyFailure = 'Could not save the key in your system credential store' })
+        await page.fill('#credential input', 'pasted-fixture')
+        await click('#credential .primary')
+        await page.getByText('Could not save the key in your system credential store').waitFor()
+        assert.equal(await page.inputValue('#credential input'), 'pasted-fixture')
+        await snap('credential-failed')
+        await page.evaluate(() => { lab.keyFailure = '' })
+        await click('#credential .primary')
+        await page.waitForSelector('#credential', { state: 'detached' })
+        assert.deepEqual((await calls('key')).at(-1).data.value, 'pasted-fixture')
         await click('[data-key="local"]')
         assert.equal(await page.inputValue('#credential input'), '')
         await snap('local-key')
@@ -1701,6 +1851,24 @@ const run = async (engine) => {
         assert.equal((await calls('enable_screen')).length, 0)
         assert.equal((await calls('permission')).length, 0)
         assert.equal((await calls('run')).length, 0)
+        // With access settled, setup moves on to a model that cannot answer yet.
+        await page.evaluate(() => {
+          lab.state.needs = 'Hover could not read the saved Anthropic key. Allow access in your system credential store, then press Refresh in Connections'
+          lab.fire('settings', lab.state)
+        })
+        await action('enable-screen')
+        await page.getByText(/could not read the saved Anthropic key/).waitFor()
+        assert.equal(await page.innerText('.status'), 'Set up a model')
+        await snap('widget-model-needed')
+        await click('#widget-banner [data-action=connections]')
+        assert.deepEqual((await calls('show')).at(-1).data, { surface: 'console', tab: 'connections', panel: 'planner' })
+        await page.evaluate(() => {
+          lab.state.needs = ''
+          lab.state.prefs.screen = false
+          lab.fire('settings', lab.state)
+          const keep = lab.calls.filter((c) => c.op !== 'show' && c.op !== 'enable_screen')
+          lab.calls.splice(0, lab.calls.length, ...keep)
+        })
         await click('#widget-banner [data-action=compose]')
         await bar()
         assert.equal((await calls('dismiss_intro')).length, 1)
@@ -2193,6 +2361,19 @@ const run = async (engine) => {
         await page.waitForFunction(() => document.querySelector('[data-action=stop]').hidden)
         assert(!(await messages('assistant')).includes('Late answer'))
         assert.equal(await page.locator('.feed-step[data-phase=stopped]').count(), 1)
+        const runsBeforeStopEdit = (await calls('run')).length
+        await history()
+        await snap('widget-stopped')
+        await action('edit-request')
+        assert.equal(await page.inputValue('#goal'), 'Test cancellation')
+        assert.equal((await calls('run')).length, runsBeforeStopEdit)
+        await page.fill('#goal', '')
+        // A sign-in problem leads to the page where it can be finished or cancelled.
+        await emit('notice', { message: 'Finish or cancel the sign-in in Connections' })
+        await page.waitForSelector('.feed-msg.error [data-action=connections]')
+        await snap('widget-sign-in-pending')
+        await action('history')
+        await bar()
         await page.evaluate(() => {
           const source = document.createElement('canvas')
           source.width = 640
@@ -2371,6 +2552,19 @@ const run = async (engine) => {
         assert.match(await page.locator('.feed-step').last().innerText(), /Firecrawl sources ready/)
         await action('minimize')
         await pill()
+        const rebuilds = await page.evaluate(async () => {
+          let count = 0
+          const watch = new MutationObserver((rows) => { count += rows.length })
+          watch.observe(document.querySelector('#widget-feed'), { childList: true, subtree: true })
+          const id = lab.calls.filter((c) => c.op === 'voice_open').at(-1).data.id
+          for (const text of ['Partial', 'Partial reply', 'Partial reply grows']) {
+            lab.fire('voice', { id, type: 'text', role: 'user', segmentId: 'user-4', text, final: false })
+            await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))
+          }
+          watch.disconnect()
+          return count
+        })
+        assert.equal(rebuilds, 0, 'Partial speech must not rebuild a hidden conversation')
         await click('.mini-end')
         await page.waitForFunction(() => lab.released)
         assert(await page.isHidden('.mini-end'))
@@ -2390,6 +2584,11 @@ const run = async (engine) => {
         await page.waitForFunction(() => lab.calls.filter(c => c.op === 'voice_open').length === 2)
         const inspectId = (await calls('voice_open')).at(-1).data.id
         await pill()
+        // A repeated start from the console must not hang up the call it opened.
+        await emit('voice_toggle', { want: 'start', reqId: 'again' })
+        await page.waitForFunction(() => lab.calls.some((c) => c.op === 'ack' && c.data.reqId === 'again'))
+        assert.equal((await calls('voice_close')).length, 1)
+        assert.equal((await calls('voice_open')).length, 2)
         await emit('voice', { id: inspectId, type: 'tool', name: 'inspect_screen', ok: false, receipt: 'screen_context' })
         await size(472, 368)
         await page.waitForSelector('[data-action=end-for-setup]')
@@ -2422,6 +2621,17 @@ const run = async (engine) => {
         assert.equal((await calls('ack')).at(-1).data.acked, false)
         assert.equal((await calls('voice_open')).length, 3)
         checks.push(name + ' stop during a Fish voice change prevents reopening the mic')
+        await page.evaluate(() => {
+          lab.state.prefs.voice = 'gemini'
+          lab.fire('settings', lab.state)
+          navigator.mediaDevices.getUserMedia = async () => { throw new DOMException('Requested device not found', 'NotFoundError') }
+        })
+        await emit('voice_toggle', { want: 'start', reqId: 'no-mic' })
+        await page.waitForFunction(() => lab.calls.some((c) => c.op === 'ack' && c.data.reqId === 'no-mic'))
+        const refusal = (await calls('ack')).at(-1).data
+        assert.equal(refusal.acked, false)
+        assert.match(refusal.error, /No microphone was found/)
+        checks.push(name + ' failed console call returns its reason')
       } else if (surface === 'confirm') {
         assert(await page.locator('[data-action=cancel]').evaluate((el) => el === document.activeElement))
         assert.equal(

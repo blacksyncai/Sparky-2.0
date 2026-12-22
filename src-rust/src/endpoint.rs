@@ -1,10 +1,16 @@
 //! Pure request codecs for interchangeable model servers. A request has exactly one
 //! destination, message format and credential. Protocol failures are never retried.
-use crate::settings::{api_base, request, valid_model, Keys, Prefs, Protocol, Vessel};
+use crate::settings::{
+    api_base, failed_status, request, valid_model, Keys, Prefs, Protocol, Vessel,
+};
 use anyhow::{bail, ensure, Context, Result};
 use reqwest::{Client, RequestBuilder};
 use serde_json::{json, Value};
-use std::{collections::BTreeSet, sync::LazyLock, time::Duration};
+use std::{
+    collections::{BTreeSet, HashMap},
+    sync::{LazyLock, Mutex},
+    time::{Duration, Instant},
+};
 
 static LOOPBACK: LazyLock<Client> = LazyLock::new(|| {
     Client::builder()
@@ -26,6 +32,43 @@ static LOOPBACK: LazyLock<Client> = LazyLock::new(|| {
         .expect("Loopback client")
 });
 
+/// Whether anything listens at a loopback base. Opens a connection and closes
+/// it without sending a request or key. The answer is kept for a few seconds.
+pub(crate) fn listening(base: &str) -> bool {
+    static SEEN: LazyLock<Mutex<HashMap<String, (Instant, bool)>>> = LazyLock::new(Mutex::default);
+    let Some(port) = reqwest::Url::parse(base)
+        .ok()
+        .and_then(|u| u.port_or_known_default())
+    else {
+        return false;
+    };
+    if let Some((at, up)) = SEEN.lock().unwrap().get(base) {
+        if at.elapsed() < Duration::from_secs(3) {
+            return *up;
+        }
+    }
+    let up = [
+        std::net::SocketAddr::from(([127, 0, 0, 1], port)),
+        std::net::SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, port)),
+    ]
+    .iter()
+    .any(|a| std::net::TcpStream::connect_timeout(a, Duration::from_millis(200)).is_ok());
+    let mut seen = SEEN.lock().unwrap();
+    if seen.len() > 32 {
+        seen.clear();
+    }
+    seen.insert(base.to_owned(), (Instant::now(), up));
+    up
+}
+
+/// Time allowed for a long reply.
+pub(crate) const LONG_REPLY: Duration = Duration::from_secs(180);
+const NO_ROOM: &str = "The model ran out of output room before answering. Reasoning models need a larger budget: choose a faster model for desktop steps.";
+/// Output room for a single step or a short answer.
+const STEP_TOKENS: u32 = 4000;
+/// A step from a small local model is short. Stop one that rambles.
+const LOCAL_STEP_TOKENS: u32 = 1400;
+
 pub struct Target<'a> {
     base: String,
     protocol: Protocol,
@@ -33,6 +76,7 @@ pub struct Target<'a> {
     key: Option<&'a str>,
     local: bool,
     json_mode: bool,
+    room: Option<u32>,
 }
 impl<'a> Target<'a> {
     pub fn new(p: &'a Prefs, k: &'a Keys) -> Result<Self> {
@@ -78,7 +122,13 @@ impl<'a> Target<'a> {
             key,
             local: p.vessel == Vessel::Local,
             json_mode,
+            room: None,
         })
+    }
+    /// Ask for a long reply, such as a complete source file.
+    pub(crate) fn with_room(mut self, tokens: Option<u32>) -> Self {
+        self.room = tokens;
+        self
     }
     fn client<'b>(&self, http: &'b Client) -> &'b Client {
         if self.local {
@@ -122,6 +172,7 @@ impl<'a> Target<'a> {
             key: Some(key),
             local: true,
             json_mode: false,
+            room: None,
         };
         let reply = target
             .authorize(LOOPBACK.get(target.directory()))
@@ -199,8 +250,12 @@ impl<'a> Target<'a> {
         match self.post(http, path, body).await {
             // A text-only model rejects a request that carries a screenshot.
             // The window's text description is still in the prompt, so ask
-            // again without the picture instead of failing the step.
-            Err(error) if image.is_some() && error.to_string().contains(" 400 ") => {
+            // again without the picture instead of failing the step. Gateways
+            // such as OpenRouter answer 404 when no route accepts images.
+            Err(error)
+                if image.is_some()
+                    && matches!(failed_status(&error), Some(400 | 404 | 415 | 422)) =>
+            {
                 crate::trace::fallback(
                     "model",
                     "this model rejected the screenshot, asked again with text only",
@@ -237,7 +292,10 @@ impl<'a> Target<'a> {
         self.post(http, path, body).await
     }
     async fn post(&self, http: &Client, path: &str, body: Value) -> Result<String> {
-        let req = self.authorize(self.client(http).post(format!("{}/{path}", self.base)));
+        let mut req = self.authorize(self.client(http).post(format!("{}/{path}", self.base)));
+        if self.room.is_some() {
+            req = req.timeout(LONG_REPLY);
+        }
         let data = request(
             req.json(&body),
             if self.local {
@@ -254,6 +312,11 @@ impl<'a> Target<'a> {
     fn encode(&self, text: &str, image: Option<&str>, structured: bool) -> (&'static str, Value) {
         let model = self.model;
         let json_mode = structured && self.json_mode;
+        let room = self.room.unwrap_or(if self.local && structured {
+            LOCAL_STEP_TOKENS
+        } else {
+            STEP_TOKENS
+        });
         let suppress_thinking = self.local && model.to_lowercase().starts_with("qwen3");
         let uri = |s: &str| format!("data:image/jpeg;base64,{s}");
         match self.protocol {
@@ -271,7 +334,7 @@ impl<'a> Target<'a> {
                 } else {
                     json!(text)
                 };
-                let mut body = json!({"model":model,"messages":[{"role":"user","content":content}],"max_tokens":1400});
+                let mut body = json!({"model":model,"messages":[{"role":"user","content":content}],"max_tokens":room});
                 if json_mode {
                     body["response_format"] = json!({"type":"json_object"})
                 }
@@ -282,7 +345,7 @@ impl<'a> Target<'a> {
                 if let Some(jpeg) = image {
                     content.push(json!({"type":"input_image","image_url":uri(jpeg)}))
                 }
-                let mut body = json!({"model":model,"input":[{"role":"user","content":content}],"store":false,"max_output_tokens":2400});
+                let mut body = json!({"model":model,"input":[{"role":"user","content":content}],"store":false,"max_output_tokens":room});
                 if json_mode {
                     body["text"] = json!({"format":{"type":"json_object"}})
                 }
@@ -295,7 +358,7 @@ impl<'a> Target<'a> {
                 }
                 (
                     "messages",
-                    json!({"model":model,"max_tokens":2000,"messages":[{"role":"user","content":parts}]}),
+                    json!({"model":model,"max_tokens":room,"messages":[{"role":"user","content":parts}]}),
                 )
             }
             Protocol::Ollama => {
@@ -303,7 +366,7 @@ impl<'a> Target<'a> {
                 if let Some(jpeg) = image {
                     message["images"] = json!([jpeg]);
                 }
-                let mut body = json!({"model":model,"stream":false,"messages":[message],"options":{"num_predict":1400,"temperature":0.1}});
+                let mut body = json!({"model":model,"stream":false,"messages":[message],"options":{"num_predict":room,"temperature":0.1}});
                 if json_mode {
                     body["format"] = json!("json")
                 }
@@ -350,6 +413,7 @@ impl Protocol {
         ensure!(data["error"].is_null(), "Model server returned an error");
         let text = match self {
             Self::Messages => {
+                ensure!(data["stop_reason"] != "max_tokens", NO_ROOM);
                 ensure!(
                     (data["role"].is_null() || data["role"] == "assistant")
                         && (data["stop_reason"].is_null()
@@ -362,6 +426,10 @@ impl Protocol {
                 text_parts(&data["content"], "text")?
             }
             Self::Responses => {
+                ensure!(
+                    data["incomplete_details"]["reason"] != "max_output_tokens",
+                    NO_ROOM
+                );
                 ensure!(
                     (data["status"].is_null() || data["status"] == "completed")
                         && data["incomplete_details"].is_null(),
@@ -390,10 +458,7 @@ impl Protocol {
             Self::Chat | Self::Ollama => {
                 let message = if self == Self::Chat {
                     let first = &data["choices"][0];
-                    ensure!(
-                        first["finish_reason"] != "length",
-                        "The model ran out of output room before answering. Reasoning models need a larger budget: choose a faster model for desktop steps."
-                    );
+                    ensure!(first["finish_reason"] != "length", NO_ROOM);
                     ensure!(
                         first["finish_reason"].is_null()
                             || matches!(
@@ -404,6 +469,7 @@ impl Protocol {
                     );
                     &first["message"]
                 } else {
+                    ensure!(data["done_reason"] != "length", NO_ROOM);
                     ensure!(
                         (data["done"].is_null() || data["done"] == true)
                             && (data["done_reason"].is_null() || data["done_reason"] == "stop"),
@@ -484,6 +550,57 @@ mod tests {
                 }
             }
         }
+    }
+    #[test]
+    fn long_replies_get_room_and_a_full_one_says_so() {
+        let keys = Keys::default();
+        let field = |protocol, body: &Value| match protocol {
+            Protocol::Responses => body["max_output_tokens"].clone(),
+            Protocol::Ollama => body["options"]["num_predict"].clone(),
+            _ => body["max_tokens"].clone(),
+        };
+        for protocol in WIRES {
+            let p = Prefs {
+                vessel: Vessel::Local,
+                local_protocol: protocol,
+                ..Default::default()
+            };
+            let step = Target::new(&p, &keys).unwrap().encode("x", None, true).1;
+            assert_eq!(field(protocol, &step), LOCAL_STEP_TOKENS);
+            let long = Target::new(&p, &keys).unwrap().with_room(Some(11_000));
+            assert_eq!(field(protocol, &long.encode("x", None, true).1), 11_000);
+        }
+        for (protocol, reply) in [
+            (
+                Protocol::Chat,
+                json!({"choices":[{"message":{"content":"par"},"finish_reason":"length"}]}),
+            ),
+            (
+                Protocol::Responses,
+                json!({"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"}}),
+            ),
+            (
+                Protocol::Messages,
+                json!({"stop_reason":"max_tokens","content":[{"type":"text","text":"par"}]}),
+            ),
+            (
+                Protocol::Ollama,
+                json!({"done":true,"done_reason":"length","message":{"content":"par"}}),
+            ),
+        ] {
+            let error = protocol.decode(&reply).unwrap_err().to_string();
+            assert!(error.contains("ran out of output room"), "{error}");
+        }
+    }
+    #[test]
+    fn only_an_open_loopback_port_counts_as_a_running_server() {
+        let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let open = format!(
+            "http://localhost:{}/v1",
+            socket.local_addr().unwrap().port()
+        );
+        assert!(listening(&open));
+        assert!(!listening("http://127.0.0.1:1/v1"));
     }
     #[test]
     fn a_local_key_reaches_only_its_tested_loopback_base() {
@@ -571,6 +688,7 @@ mod tests {
                 protocol,
                 local: false,
                 json_mode: false,
+                room: None,
             };
             let req = target.authorize(client.get(&target.base)).build().unwrap();
             assert!(req.url().query().is_none());

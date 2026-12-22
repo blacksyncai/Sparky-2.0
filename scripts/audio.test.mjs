@@ -843,7 +843,7 @@ test('Hold ends a Gemini turn, but leaves Realtime replies intact and only sends
     voice.service = service
     voice.stream = new LiveInput(() => {})
     assert(voice.beginTalk())
-    voice.sentDuringHold = true
+    voice.unfinished = true
     voice.releaseTalk()
     t.mock.timers.tick(1100)
     if (service === 'gemini') {
@@ -945,4 +945,189 @@ test('A processing constraint failure never switches to another mic', async () =
   })
   await assert.rejects(voice.start({ voice: 'gemini', mic: 'studio', direct_mic: true }))
   assert.equal(attempts, 1)
+})
+
+test('Muting after speech closes the turn without a hold', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] })
+  for (const service of ['gemini', 'fish_realtime']) {
+    const { voice, requests } = mutedSession()
+    voice.service = service
+    voice.stream = new LiveInput(() => {})
+    await voice.toggleMute()
+    await voice.toggleMute()
+    t.mock.timers.tick(1100)
+    assert.deepEqual(requests, [], 'Nothing was said')
+    await voice.toggleMute()
+    voice.unfinished = true
+    await voice.toggleMute()
+    t.mock.timers.tick(1100)
+    const kinds = requests.map(({ data }) => data.kind)
+    assert.deepEqual(kinds, service === 'gemini' ? ['end'] : Array(50).fill('audio'))
+    await voice.end()
+  }
+})
+
+test('Space drops the rest of a Gemini reply and never the next one', () => {
+  for (const next of [{ type: 'turn' }, { type: 'interrupt' }, { type: 'tool', name: 'save_memory' }]) {
+    const { voice } = mutedSession()
+    voice.service = 'gemini'
+    voice.muted = false
+    const played = []
+    let playing = false
+    voice.player = {
+      active: () => playing,
+      stop: () => { playing = false },
+      push: (data) => { playing = true; played.push(data) },
+      afterPlayback() {},
+    }
+    voice.receive({ type: 'audio', data: 'one' })
+    voice.stopSpeaking()
+    voice.receive({ type: 'audio', data: 'late' })
+    assert.deepEqual(played, ['one'])
+    assert(!voice.muted)
+    voice.receive(next)
+    voice.receive({ type: 'audio', data: 'two' })
+    assert.deepEqual(played, ['one', 'two'])
+    // This reply had already arrived in full. Nothing is left to drop.
+    voice.receive({ type: 'turn' })
+    voice.stopSpeaking()
+    voice.receive({ type: 'audio', data: 'three' })
+    assert.deepEqual(played, ['one', 'two', 'three'])
+  }
+})
+
+test('A later step waits for the spoken result before it and is then heard', () => {
+  const { voice } = mutedSession()
+  voice.service = 'fish_realtime'
+  voice.muted = false
+  const played = []
+  const ends = []
+  voice.player = { push: (data) => played.push(data), afterPlayback: (done) => ends.push(done), stop() {} }
+  voice.receive({ type: 'task_receipt', data: 'summary' })
+  voice.receive({ type: 'audio', data: 'suppressed reply' })
+  voice.receive({ type: 'audio', data: 'opened', follow: true })
+  voice.receive({ type: 'task_receipt', data: 'image ready', follow: true })
+  assert.deepEqual(played, ['summary'])
+  ends.shift()()
+  assert.deepEqual(played, ['summary', 'opened', 'image ready'])
+  voice.receive({ type: 'task_receipt', data: 'again' })
+  voice.receive({ type: 'audio', data: 'cut', follow: true })
+  voice.receive({ type: 'interrupt' })
+  for (const done of ends) done()
+  assert(!played.includes('cut'))
+})
+
+test('Every stop code from voice.rs has a visible message', () => {
+  const source = readFileSync(new URL('../src-rust/src/voice.rs', import.meta.url), 'utf8')
+  const rules = source.slice(source.indexOf('const STOP_REASONS'), source.indexOf('fn tool_error'))
+  const codes = [...rules.matchAll(/(?:\n {4}\(|Some\(\()\s*"([a-z_]+)",/g)].map((found) => found[1])
+  for (const code of ['task_timeout', 'desktop_covered', 'chrome_unverified', 'pause_timeout', 'step_limit'])
+    assert(codes.includes(code), code)
+  for (const receipt of codes) {
+    const line = voiceLine({ type: 'tool', name: 'run_desktop_task', ok: false, receipt })
+    assert.notEqual(line.text, 'Desktop task stopped', receipt)
+    assert.equal(line.tone, 'stopped')
+  }
+  const other = voiceLine({ type: 'tool', name: 'generate_image', ok: false, receipt: 'task_timeout' })
+  assert.match(other.text, /ran out of time/)
+  assert.equal(voiceLine({ type: 'tool', name: 'x', ok: false, receipt: 'constructor' }).text, 'Tool stopped')
+})
+
+test('A Fish call explains why it ended and shows a dropped connection', async () => {
+  const { endMessage, connectionMode } = await import('../public/fish-client.js')
+  assert.equal(endMessage('user_hangup'), 'Call ended')
+  for (const reason of ['agent_hangup', 'llm_endpoint_failure', 'internal_error', 'connection_lost', 'toString'])
+    assert.match(endMessage(reason), /Start voice again|start voice again/)
+  const states = []
+  const voice = new Conversation(async () => {}, (status) => states.push(status))
+  voice.open = voice.ready = true
+  const status = connectionMode((event) => voice.receive(event))
+  for (const next of ['connected', 'reconnecting', 'connected', 'ended']) status(next)
+  assert.deepEqual(states, ['Reconnecting', 'Listening'])
+  voice.receive({ type: 'ended', message: endMessage('connection_lost') })
+  assert.match(states.at(-1), /^Fish Audio disconnected/)
+})
+
+function audioDevices(t) {
+  const saved = ['AudioContext', 'AudioWorkletNode', 'MediaStream', 'RTCPeerConnection'].map((name) => [
+    name, globalThis[name],
+  ])
+  t.after(() => { for (const [name, value] of saved) globalThis[name] = value })
+  let now = 0
+  t.mock.method(performance, 'now', () => (now += WARM_MS))
+  globalThis.AudioContext = class {
+    audioWorklet = { addModule: async () => {} }
+    async resume() {}
+    async close() {}
+    createAnalyser() { return { disconnect() {} } }
+    createMediaStreamSource() { return { connect() {}, disconnect() {} } }
+  }
+  globalThis.AudioWorkletNode = class {
+    port = {}
+    disconnect() {}
+  }
+  const media = trackFixture()
+  media.track.addEventListener = () => {}
+  return async () => ({ ...media, getAudioTracks: media.getTracks })
+}
+
+test('A caller can interrupt a spoken Realtime result, and mute then ends that turn', async (t) => {
+  const capture = audioDevices(t)
+  t.mock.timers.enable({ apis: ['setInterval'] })
+  for (const service of ['fish_realtime', 'gemini']) {
+    const kinds = []
+    const voice = new Conversation(async (op, data) => {
+      if (op === 'voice_open') return { id: data.id }
+      if (op === 'voice_input') kinds.push(data.kind)
+    }, () => {}, capture)
+    await voice.start({ voice: service })
+    const speak = () => voice.node.port.onmessage({ data: new Int16Array([10]) })
+    voice.workflowReceipt = { next: [] }
+    speak()
+    assert.deepEqual(kinds, service === 'gemini' ? [] : ['audio'])
+    voice.workflowReceipt = null
+    speak()
+    kinds.length = 0
+    await voice.toggleMute()
+    t.mock.timers.tick(20)
+    assert.deepEqual(kinds, [service === 'gemini' ? 'end' : 'audio'])
+    await voice.end()
+  }
+})
+
+test('A network that blocks WebRTC gets one new Duplex call over the socket', async (t) => {
+  const capture = audioDevices(t)
+  let peers = 0
+  globalThis.RTCPeerConnection = class {
+    constructor() { peers++ }
+    addTrack() {}
+    close() {}
+    createDataChannel() { return { label: 'events', readyState: 'connecting', close() {} } }
+    async createOffer() { return { sdp: 'offer' } }
+    async setLocalDescription(v) {
+      this.localDescription = { sdp: v.sdp + '\r\na=candidate:1' }
+    }
+    async setRemoteDescription() {
+      this.connectionState = 'failed'
+      this.onconnectionstatechange()
+    }
+  }
+  const ops = []
+  const states = []
+  const voice = new Conversation(async (op, data) => {
+    ops.push(op)
+    if (op === 'voice_open') return { id: data.id }
+    if (op === 'voice_offer') return { sdp: 'answer' }
+    if (op === 'voice_stream') return { transport: 'socket' }
+  }, (status) => states.push(status), capture)
+  await voice.start({ voice: 'duplex', start_muted: true })
+  assert(voice.ready && voice.open)
+  assert.deepEqual(ops.slice(0, 5), ['voice_open', 'voice_offer', 'voice_close', 'voice_open', 'voice_stream'])
+  assert(!states.some((status) => /disconnected/.test(status)))
+  await voice.end()
+  ops.length = 0
+  await voice.start({ voice: 'duplex', start_muted: true })
+  assert.deepEqual(ops.slice(0, 2), ['voice_open', 'voice_stream'])
+  assert.equal(peers, 1)
+  await voice.end()
 })

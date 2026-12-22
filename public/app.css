@@ -814,6 +814,9 @@ article {
   border-top: 1px solid color-mix(in oklab, color-mix(in oklab, var(--theme-accent) 53%, color-mix(in oklab, var(--theme-foreground) 85%, var(--theme-background))) 6.3%, transparent);
   padding-top: 12px;
 }
+#model-needed .intro-row { border-top: 0; padding-top: 0; }
+#model-needed:not([hidden]) + #setup .intro-head [data-tab] { display: none; }
+#capture-restart { margin-left: auto; }
 .intro-row > .ico {
   width: 19px;
   height: 19px;
@@ -4594,7 +4597,7 @@ body[data-console-page='voice'] .float-launch { display: none; }
   order: 1;
   margin: 0;
 }
-body.live #session[data-view='voice'] .welcome > .state { display: flex; }
+body:is(.live, .voice-starting) #session[data-view='voice'] .welcome > .state { display: flex; }
 #session[data-view='voice'] .voice-room-title {
   display: block;
   color: color-mix(in oklab, var(--theme-accent) 23%, color-mix(in oklab, var(--theme-foreground) 96%, var(--theme-background)));
@@ -4614,7 +4617,7 @@ body.live #session[data-view='voice'] .welcome > .state { display: flex; }
 }
 #session[data-view='voice'] .voice-screen-link:hover { background: color-mix(in oklab, var(--theme-accent) 12%, var(--theme-background)); }
 .voice-screen-link:before { display: none; }
-#session[data-view='voice'] :is(#session-name, #mode-hint, .session-chat, #composer, #setup, .starters, .sound > .wave, #plan, #answer, .telemetry) {
+#session[data-view='voice'] :is(#session-name, #mode-hint, .session-chat, #composer, #model-needed, #setup, .starters, .sound > .wave, #plan, #answer, .telemetry) {
   display: none;
 }
 #session[data-view='voice'] .sound {

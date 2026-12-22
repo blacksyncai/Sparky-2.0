@@ -41,6 +41,11 @@ struct TestWindow {
     /// A line that appears after input and then stays.
     result: bool,
     reads: AtomicUsize,
+    /// Reads that fail because the window changed halfway through.
+    failed_reads: AtomicUsize,
+    /// The click opens another window of the same app.
+    opens_window: bool,
+    lists_windows: bool,
 }
 impl DesktopDriver for TestWindow {
     fn supports(&self) -> reflexdesk::platform::Capabilities {
@@ -61,10 +66,32 @@ impl DesktopDriver for TestWindow {
     fn monitor(&self, _: Arc<Interlock>) -> Result<()> {
         Ok(())
     }
+    fn displays(&self, _: bool) -> Result<Vec<reflexdesk::platform::Display>> {
+        ensure!(self.lists_windows, "No window list");
+        Ok(vec![reflexdesk::platform::Display {
+            id: 1,
+            name: "Main".into(),
+            primary: true,
+            widget: false,
+            windows: vec![WindowInfo {
+                id: 6,
+                pid: 17,
+                ..Default::default()
+            }],
+        }])
+    }
     fn observe(&self, pixels: bool) -> Result<Frame> {
+        if self
+            .failed_reads
+            .try_update(SeqCst, SeqCst, |n| n.checked_sub(1))
+            .is_ok()
+        {
+            anyhow::bail!("Front window changed during capture");
+        }
+        let opened = self.opens_window && self.writes.load(SeqCst) > 0;
         let mut f = Frame {
             window: WindowInfo {
-                id: 6,
+                id: if opened { 7 } else { 6 },
                 pid: 17,
                 app: if self.chrome {
                     "Google Chrome"
@@ -715,6 +742,81 @@ async fn interrupted_approval_waits_for_resume_and_rechecks_the_target() {
         assert_eq!(result.is_ok(), change == "same", "{change}: {result:?}");
         assert_eq!(lab.count(), usize::from(change == "same"));
     }
+}
+
+#[tokio::test]
+async fn a_pause_while_choosing_waits_for_resume_and_then_asks() {
+    let lab = Lab::new(
+        TestWindow {
+            external: true,
+            ..Default::default()
+        },
+        60,
+        false,
+    );
+    let job = lab.start(Origin::Local);
+    while lab.b.calls.load(SeqCst) == 0 {
+        sleep(Duration::from_millis(2)).await;
+    }
+    lab.rt.lock.event(false);
+    sleep(Duration::from_millis(120)).await;
+    assert!(!job.is_finished() && lab.rt.card().is_none());
+    assert_eq!(lab.rt.lock.state(), "paused");
+    assert!(lab.rt.resume());
+    let card = lab.pending().await;
+    assert_eq!(lab.count(), 0);
+    lab.rt.respond(&card.nonce, true).unwrap();
+    job.await.unwrap().unwrap();
+    assert_eq!(lab.count(), 1);
+}
+
+#[tokio::test]
+async fn a_window_that_changes_during_one_read_is_read_again() {
+    for (failures, works) in [(2, true), (9, false)] {
+        let lab = Lab::new(
+            TestWindow {
+                failed_reads: AtomicUsize::new(failures),
+                ..Default::default()
+            },
+            0,
+            false,
+        );
+        let result = lab.start(Origin::Local).await.unwrap();
+        assert_eq!(result.is_ok(), works, "{result:?}");
+        assert_eq!(lab.count(), usize::from(works));
+    }
+}
+
+#[tokio::test]
+async fn a_new_window_from_the_same_app_is_a_result() {
+    for (listed, works) in [(true, true), (false, false)] {
+        let lab = Lab::new(
+            TestWindow {
+                opens_window: true,
+                lists_windows: listed,
+                ..Default::default()
+            },
+            0,
+            false,
+        );
+        let result = lab.start(Origin::Local).await.unwrap();
+        assert_eq!(result.is_ok(), works, "{result:?}");
+        assert_eq!(lab.count(), 1);
+    }
+}
+
+#[tokio::test]
+async fn a_moved_harmless_target_is_read_again_without_review() {
+    let lab = Lab::new(TestWindow::default(), 120, false);
+    lab.rt.select_mode(Mode::Yolo, false).unwrap();
+    let job = lab.start(Origin::Local);
+    while lab.b.calls.load(SeqCst) == 0 {
+        sleep(Duration::from_millis(5)).await;
+    }
+    lab.d.moved.store(true, SeqCst);
+    job.await.unwrap().unwrap();
+    assert_eq!(lab.b.calls.load(SeqCst), 2);
+    assert_eq!(lab.count(), 1);
 }
 
 #[tokio::test]

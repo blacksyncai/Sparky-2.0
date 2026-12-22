@@ -108,7 +108,7 @@ export const providerForm = () => `<div class="group planner-settings">
   <div class="field-grid" id="budget-line"><label>Daily Decision budget in USD<input id="budget" type="number" step="0.001" min="0" max="10000"></label><p class="hint">Estimated at $0.10 per million input tokens. The counter resets at midnight UTC.</p></div>
 </div>`
 
-export function providerPanel({ current, send, notify, values, changed, probe, protect }) {
+export function providerPanel({ current, send, notify, values, changed, probe, protect, commit, edited }) {
   let waiting = null,
     request = 0,
     lastHealth = null,
@@ -150,8 +150,11 @@ export function providerPanel({ current, send, notify, values, changed, probe, p
       box.querySelector('[data-guide]').hidden = state !== 'missing'
       const use = box.querySelector('[data-use]')
       use.hidden = !ready
-      use.textContent = $('#planner').value === name ? 'Selected' : 'Use ' + providerNames[name]
-      use.disabled = $('#planner').value === name
+      const picked = $('#planner').value === name
+      use.textContent = !picked
+        ? 'Use ' + providerNames[name]
+        : current()?.prefs.vessel === name ? 'Selected' : 'Save to use'
+      use.disabled = picked
     }
   }
   const update = (invalidate = false) => {
@@ -272,19 +275,33 @@ export function providerPanel({ current, send, notify, values, changed, probe, p
       await probe()
     }
   }
+  // Saving is part of the choice, unless the form holds other unsaved work.
+  const onlyAccount = (name) => edited().every((key) => ['vessel', name + '_profile'].includes(key))
+  async function signedIn(name, notice) {
+    // The backend already switched to this account because the old model could not run.
+    if (notice) return notify(notice)
+    if (name === 'gws') return notify(providerNames[name] + ' sign-in verified')
+    if (current().prefs.vessel !== name)
+      return notify(`Signed in. Choose Use ${providerNames[name]} to run tasks with it.`)
+    if (!edited().includes(name + '_profile')) return notify(providerNames[name] + ' sign-in verified')
+    if (!onlyAccount(name)) return notify('Signed in. Save settings to use this account.')
+    await commit(false)
+    notify(`Signed in. ${providerNames[name]} runs your tasks with this account.`)
+  }
   async function start(name) {
     if (waiting) return
     $('#notice').hidden = true
     const id = crypto.randomUUID()
     showLogin({ id, name })
     expiry = setTimeout(() => pollLogin(id, false), 650)
+    let result
     try {
-      await send('login', { id, name, draft: values() })
-      notify(providerNames[name] + ' sign-in verified')
+      result = await send('login', { id, name, draft: values() })
     } finally {
       showLogin(null)
       await probe()
     }
+    await signedIn(name, result?.notice)
   }
   function health(v) {
     accountStatus(v)
@@ -307,9 +324,14 @@ export function providerPanel({ current, send, notify, values, changed, probe, p
     }
     if (addAccount) return addProfile(addAccount)
     if (use) {
+      const save = onlyAccount(use)
       $('#planner').value = use
       changed()
       $('#scroll').scrollTop = 0
+      if (save) {
+        await commit(false)
+        notify(`${providerNames[use]} now runs your tasks`)
+      } else notify('Save settings to use ' + providerNames[use] + ' with your other changes.')
     }
     if (preset) {
       const target = preset === 'router' ? 'compatible' : 'local'

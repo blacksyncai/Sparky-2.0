@@ -415,12 +415,11 @@ impl Step {
                 .collect::<Vec<_>>();
             // A Mac accessibility tree can report a row, a cell and its
             // button with one label. Keep every node in the safety context.
-            // Only collapse structural wrappers around one complete button.
+            // Only collapse structural wrappers around one complete button or link.
             if found.len() > 1 && !frame.source.contains("(partial)") {
-                let mut buttons = found
-                    .iter()
-                    .copied()
-                    .filter(|t| t.role == "AXButton" && t.is_button_or_link());
+                let mut buttons = found.iter().copied().filter(|t| {
+                    matches!(t.role.as_str(), "AXButton" | "AXLink") && t.is_button_or_link()
+                });
                 if let (Some(button), None) = (buttons.next(), buttons.next()) {
                     let b = button.rect;
                     if found.iter().all(|t| {
@@ -473,7 +472,7 @@ impl Step {
         );
         ensure!(
             matches.len() < 2 || !qualifier.trim().is_empty(),
-            "Ambiguous control"
+            "Several controls match. Name the row or section."
         );
         Ok(matches)
     }

@@ -157,8 +157,46 @@ void rd_widget_layout(void *handle, double width, double height, bool anchor, bo
     if (NSThread.isMainThread) layout();
     else dispatch_sync(dispatch_get_main_queue(), layout);
 }
+// A page can publish half of an emoji or a coordinate that is not a number.
+// One bad label must not discard every other control in the window.
+static id jsonSafe(id value) {
+    if ([value isKindOfClass:NSString.class]) {
+        if ([value dataUsingEncoding:NSUTF8StringEncoding]) return value;
+        NSMutableString *text = [NSMutableString stringWithCapacity:[value length]];
+        for (NSUInteger i = 0; i < [value length]; i++) {
+            unichar c = [value characterAtIndex:i];
+            if (CFStringIsSurrogateHighCharacter(c) && i + 1 < [value length] &&
+                CFStringIsSurrogateLowCharacter([value characterAtIndex:i + 1])) {
+                [text appendString:[value substringWithRange:NSMakeRange(i++, 2)]];
+            } else {
+                if (CFStringIsSurrogateHighCharacter(c) || CFStringIsSurrogateLowCharacter(c)) c = 0xfffd;
+                [text appendString:[NSString stringWithCharacters:&c length:1]];
+            }
+        }
+        return text;
+    }
+    if ([value isKindOfClass:NSNumber.class])
+        return isfinite([value doubleValue]) ? value : @0;
+    if ([value isKindOfClass:NSArray.class]) {
+        NSMutableArray *items = [NSMutableArray arrayWithCapacity:[value count]];
+        for (id item in value) [items addObject:jsonSafe(item)];
+        return items;
+    }
+    if ([value isKindOfClass:NSDictionary.class]) {
+        NSMutableDictionary *fields = [NSMutableDictionary dictionaryWithCapacity:[value count]];
+        for (NSString *key in value) fields[key] = jsonSafe(value[key]);
+        return fields;
+    }
+    return value;
+}
 static char *encoded(id object) {
-    NSData *bytes = [NSJSONSerialization dataWithJSONObject:object options:0 error:nil];
+    NSData *bytes = [NSJSONSerialization isValidJSONObject:object]
+        ? [NSJSONSerialization dataWithJSONObject:object options:0 error:nil] : nil;
+    if (!bytes) {
+        object = jsonSafe(object);
+        if ([NSJSONSerialization isValidJSONObject:object])
+            bytes = [NSJSONSerialization dataWithJSONObject:object options:0 error:nil];
+    }
     if (!bytes)
         return NULL;
     char *p = malloc(bytes.length + 1);
@@ -244,11 +282,48 @@ static CGDirectDisplayID displayForRect(CGRect window) {
     RDDisplaySnapshot snap = captureDisplays();
     return displayForRectCached(window, &snap);
 }
+static BOOL isBrowserBundle(NSString *bundle);
+static BOOL focusedFrame(pid_t pid, CGRect *frame);
+static BOOL nearlySameFrame(CGRect a, CGRect b);
+// Suggestions and permission bubbles are small windows of the same app that
+// sit above the window the user is working in. They never hold its focus.
+static BOOL mayBeTransient(NSDictionary *first, NSArray *windows) {
+    CGRect panel = windowRect(first);
+    BOOL below = NO;
+    for (NSDictionary *d in windows) {
+        if (d == first) { below = YES; continue; }
+        if (!below || ![d[(id)kCGWindowOwnerPID] isEqual:first[(id)kCGWindowOwnerPID]] || !windowInfo(d)) continue;
+        CGRect r = windowRect(d);
+        if (CGRectIntersectsRect(r, panel) &&
+            r.size.width * r.size.height > panel.size.width * panel.size.height) return YES;
+    }
+    return NO;
+}
+static NSDictionary *underTransient(NSDictionary *first, NSArray *windows, CGRect focused) {
+    if (nearlySameFrame(windowRect(first), focused)) return first;
+    BOOL below = NO;
+    for (NSDictionary *d in windows) {
+        if (d == first) { below = YES; continue; }
+        if (below && [d[(id)kCGWindowOwnerPID] isEqual:first[(id)kCGWindowOwnerPID]] &&
+            windowInfo(d) && nearlySameFrame(windowRect(d), focused)) return d;
+    }
+    return first;
+}
 static NSDictionary *displayTop(CGDirectDisplayID display) {
     RDDisplaySnapshot snap = display ? captureDisplays() : (RDDisplaySnapshot){0};
-    for (NSDictionary *d in visibleWindows()) {
+    NSArray *windows = visibleWindows();
+    for (NSDictionary *d in windows) {
         NSDictionary *w = windowInfo(d);
-        if (w && (!display || displayForRectCached(windowRect(d), &snap) == display)) return w;
+        if (!w || (display && displayForRectCached(windowRect(d), &snap) != display)) continue;
+        if (!mayBeTransient(d, windows)) return w;
+        // Only browsers. A sheet or popover in another app is its own target.
+        pid_t pid = [w[@"pid"] intValue];
+        CGRect focused = CGRectZero;
+        NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+        if (!isBrowserBundle(app.bundleIdentifier) || !focusedFrame(pid, &focused)) return w;
+        NSDictionary *owner = underTransient(d, windows, focused);
+        if (display && displayForRectCached(windowRect(owner), &snap) != display) return w;
+        return windowInfo(owner);
     }
     return nil;
 }
@@ -407,6 +482,29 @@ char *rd_displays(bool listWindows) {
     }
 }
 
+// A timeout set on an application covers that one reference, not its windows
+// or controls. Those use the process default of several seconds, so one busy
+// app could hold a scan far past its own time limit. Set the default once.
+static AXUIElementRef axApplication(pid_t pid, float timeout) CF_RETURNS_RETAINED;
+static AXUIElementRef axApplication(pid_t pid, float timeout) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        AXUIElementRef system = AXUIElementCreateSystemWide();
+        if (system) {
+            AXUIElementSetMessagingTimeout(system, .4);
+            CFRelease(system);
+        }
+    });
+    AXUIElementRef app = AXUIElementCreateApplication(pid);
+    if (app) AXUIElementSetMessagingTimeout(app, timeout);
+    return app;
+}
+// A button or window may answer only after it finishes its work. Never report
+// an action as failed on the short limit used for reading.
+static void allowSlowAction(AXUIElementRef element) {
+    AXUIElementSetMessagingTimeout(element, 6.);
+}
+
 static id attribute(AXUIElementRef e, NSString *k) {
     CFTypeRef result = NULL;
     return AXUIElementCopyAttributeValue(e, (__bridge CFStringRef)k, &result) == kAXErrorSuccess
@@ -417,7 +515,10 @@ static NSString *validText(id v) {
     if (![v isKindOfClass:NSString.class])
         return @"";
     NSString *s = [v stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-    return s.length > 1600 ? [s substringToIndex:1600] : s;
+    if (s.length <= 1600) return s;
+    // Never cut an emoji in half.
+    NSUInteger end = [s rangeOfComposedCharacterSequenceAtIndex:1600].location;
+    return [s substringToIndex:end ?: 1600];
 }
 static NSArray *browserAttributes(AXUIElementRef element) {
     static NSArray *names;
@@ -473,7 +574,10 @@ static BOOL isBrowserBundle(NSString *bundle) {
     NSString *low = bundle.lowercaseString;
     return [low containsString:@"chrome"] || [low containsString:@"safari"] ||
            [low containsString:@"edge"] || [low containsString:@"brave"] ||
-           [low containsString:@"firefox"] || [low containsString:@"thebrowser"];
+           [low containsString:@"firefox"] || [low containsString:@"thebrowser"] ||
+           [low containsString:@"org.chromium"] || [low containsString:@"vivaldi"] ||
+           [low containsString:@"operasoftware"] || [low containsString:@"kagimacos"] ||
+           [low containsString:@"zen-browser"];
 }
 static _Atomic bool incognitoShieldOn = true;
 void rd_set_incognito_shield(bool on) { atomic_store(&incognitoShieldOn, on); }
@@ -502,44 +606,86 @@ static bool chromeLabelIsPrivate(NSString *text) {
            [trimmed isEqual:@"leave incognito"] ||
            [trimmed isEqual:@"close incognito"];
 }
+typedef NS_ENUM(int, RDPrivacy) {
+    RDPrivacyNormal = 0, // Every part of the browser's own controls was read.
+    RDPrivacyPrivate = 1,
+    RDPrivacyUnknown = 2 // Never read a page or take pixels on this answer.
+};
+// Read several attributes in one request. An application that did not answer
+// is different from a control that has no such attribute.
+static NSArray *readTogether(AXUIElementRef element, NSArray *names) {
+    CFArrayRef raw = NULL;
+    if (AXUIElementCopyMultipleAttributeValues(element, (__bridge CFArrayRef)names, 0, &raw) != kAXErrorSuccess)
+        return nil;
+    NSArray *values = CFBridgingRelease(raw);
+    if (values.count != names.count) return nil;
+    for (id value in values) {
+        AXError error = kAXErrorSuccess;
+        if (CFGetTypeID((__bridge CFTypeRef)value) == AXValueGetTypeID() &&
+            AXValueGetType((__bridge AXValueRef)value) == kAXValueAXErrorType &&
+            AXValueGetValue((__bridge AXValueRef)value, kAXValueAXErrorType, &error) &&
+            (error == kAXErrorCannotComplete || error == kAXErrorInvalidUIElement))
+            return nil;
+    }
+    return values;
+}
 // Inspect only browser window chrome (never AXWebArea page content) so browsers
 // that omit "Incognito" or "Private" from AXTitle (such as Safari Private
 // Browsing or Chrome on macOS) are caught before any text or pixels are read.
-static bool browserWindowIsPrivate(AXUIElementRef window) {
-    // An incomplete check cannot authorize reading a page or taking pixels.
-    if (!window) return true;
-    if (titleMentionsPrivate(validText(attribute(window, @"AXTitle"))) ||
-        titleMentionsPrivate(validText(attribute(window, @"AXDescription"))))
-        return true;
+static RDPrivacy scanPrivacy(AXUIElementRef window, CFAbsoluteTime deadline) {
+    static NSArray *names;
+    static NSSet *skip, *labelled;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        names = @[@"AXRole", @"AXTitle", @"AXDescription", @"AXHelp", @"AXValue", @"AXChildren"];
+        skip = [NSSet setWithArray:@[@"AXWebArea", @"AXScrollArea", @"AXMenuBar", @"AXMenu"]];
+        labelled = [NSSet setWithArray:@[@"AXButton", @"AXMenuButton", @"AXPopUpButton",
+                                         @"AXStaticText", @"AXGroup", @"AXToolbar"]];
+    });
+    BOOL complete = YES;
     NSMutableArray *queue = [NSMutableArray arrayWithObject:(__bridge id)window];
-    CFAbsoluteTime start = CFAbsoluteTimeGetCurrent();
     for (NSUInteger i = 0; i < queue.count; i++) {
-        if (CFAbsoluteTimeGetCurrent() - start >= 0.20) return true;
-        AXUIElementRef el = (__bridge AXUIElementRef)queue[i];
-        NSString *role = validText(attribute(el, @"AXRole"));
-        if (!role.length) return true;
-        if ([role isEqual:@"AXWebArea"] || [role isEqual:@"AXScrollArea"] ||
-            [role isEqual:@"AXMenuBar"] || [role isEqual:@"AXMenu"])
+        if (CFAbsoluteTimeGetCurrent() >= deadline) return RDPrivacyUnknown;
+        NSArray *values = readTogether((__bridge AXUIElementRef)queue[i], names);
+        NSString *role = values ? validText(values[0]) : @"";
+        if (!i && values && (titleMentionsPrivate(validText(values[1])) ||
+                             titleMentionsPrivate(validText(values[2]))))
+            return RDPrivacyPrivate;
+        if (!role.length) {
+            // A toolbar can rebuild while a page loads. Keep looking for a
+            // private label, but this pass can no longer clear the window.
+            if (!i) return RDPrivacyUnknown;
+            complete = NO;
             continue;
-        if (i > 0 && ([role isEqual:@"AXButton"] || [role isEqual:@"AXMenuButton"] ||
-                      [role isEqual:@"AXPopUpButton"] || [role isEqual:@"AXStaticText"] ||
-                      [role isEqual:@"AXGroup"] || [role isEqual:@"AXToolbar"])) {
-            if (chromeLabelIsPrivate(validText(attribute(el, @"AXTitle"))) ||
-                chromeLabelIsPrivate(validText(attribute(el, @"AXDescription"))) ||
-                chromeLabelIsPrivate(validText(attribute(el, @"AXHelp"))) ||
-                chromeLabelIsPrivate(validText(attribute(el, @"AXValue"))))
-                return true;
         }
-        id children = attribute(el, @"AXChildren");
-        if (!i && (![children isKindOfClass:NSArray.class] || ![children count])) return true;
-        if ([children isKindOfClass:NSArray.class]) {
-            for (id child in (NSArray *)children) {
-                if (queue.count >= 512) return true;
-                [queue addObject:child];
-            }
+        if ([skip containsObject:role]) {
+            if (!i) return RDPrivacyUnknown;
+            continue;
         }
+        if (i && [labelled containsObject:role])
+            for (NSUInteger k = 1; k <= 4; k++)
+                if (chromeLabelIsPrivate(validText(values[k]))) return RDPrivacyPrivate;
+        NSArray *children = [values[5] isKindOfClass:NSArray.class] ? values[5] : nil;
+        if (!i && !children.count) return RDPrivacyUnknown;
+        if (queue.count + children.count > 4096) return RDPrivacyUnknown;
+        [queue addObjectsFromArray:children];
     }
-    return false;
+    return complete ? RDPrivacyNormal : RDPrivacyUnknown;
+}
+static RDPrivacy windowPrivacy(AXUIElementRef window) {
+    if (!window) return RDPrivacyUnknown;
+    CFAbsoluteTime deadline = CFAbsoluteTimeGetCurrent() + .6;
+    RDPrivacy result = RDPrivacyUnknown;
+    for (int pass = 0; pass < 3 && result == RDPrivacyUnknown; pass++) {
+        if (pass) usleep(12000);
+        if (CFAbsoluteTimeGetCurrent() >= deadline) break;
+        result = scanPrivacy(window, deadline);
+    }
+    return result;
+}
+// An incomplete check cannot authorize reading a page or taking pixels.
+static bool browserWindowIsPrivate(AXUIElementRef window) {
+    return windowPrivacy(window) != RDPrivacyNormal;
 }
 char *rd_launch_info(uint32_t expectedBrowser) {
     @autoreleasepool {
@@ -555,8 +701,7 @@ char *rd_launch_info(uint32_t expectedBrowser) {
         BOOL wantDoc = (expectedBrowser == UINT32_MAX && isBrowserBundle(app.bundleIdentifier)) ||
                        (expectedBrowser != 0 && expectedBrowser != UINT32_MAX && (uint32_t)pid == expectedBrowser);
         if (wantDoc && AXIsProcessTrusted()) {
-            AXUIElementRef process = AXUIElementCreateApplication(pid);
-            AXUIElementSetMessagingTimeout(process, 0.08);
+            AXUIElementRef process = axApplication(pid, 0.08);
             if ([app.bundleIdentifier isEqual:@"com.google.Chrome"])
                 AXUIElementSetAttributeValue(process, CFSTR("AXEnhancedUserInterface"), kCFBooleanTrue);
             id win = attribute(process, @"AXFocusedWindow");
@@ -592,8 +737,23 @@ static CGRect boundsOf(id position, id size) {
 static CGRect axBounds(AXUIElementRef e) {
     return boundsOf(attribute(e, @"AXPosition"), attribute(e, @"AXSize"));
 }
+// The standard window that receives typing in this app.
+static BOOL focusedFrame(pid_t pid, CGRect *frame) {
+    if (!AXIsProcessTrusted()) return NO;
+    AXUIElementRef app = axApplication(pid, .12);
+    id window = attribute(app, @"AXFocusedWindow");
+    CFRelease(app);
+    if (!window || ![attribute((__bridge AXUIElementRef)window, @"AXSubrole") isEqual:@"AXStandardWindow"])
+        return NO;
+    *frame = axBounds((__bridge AXUIElementRef)window);
+    return !CGRectIsEmpty(*frame);
+}
 
-static BOOL pidAlreadyEnhanced(pid_t pid);
+static void prepareTree(AXUIElementRef app, pid_t pid);
+static BOOL nearlySameFrame(CGRect a, CGRect b) {
+    return fabs(a.origin.x - b.origin.x) <= 4 && fabs(a.origin.y - b.origin.y) <= 4 &&
+           fabs(a.size.width - b.size.width) <= 4 && fabs(a.size.height - b.size.height) <= 4;
+}
 
 @interface RDBrowserNode : NSObject
 @property(nonatomic, strong) id element;
@@ -861,12 +1021,8 @@ char *rd_browser_page(bool readLinks, uint32_t display) {
         pid_t active = NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
         NSRunningApplication *browser = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
         if ((!display && active != pid && active != getpid()) || !isBrowserBundle(browser.bundleIdentifier)) return NULL;
-        AXUIElementRef app = AXUIElementCreateApplication(pid);
-        AXUIElementSetMessagingTimeout(app, .10);
-        if (!pidAlreadyEnhanced(pid)) {
-            AXUIElementSetAttributeValue(app, CFSTR("AXEnhancedUserInterface"), kCFBooleanTrue);
-            AXUIElementSetAttributeValue(app, CFSTR("AXManualAccessibility"), kCFBooleanTrue);
-        }
+        AXUIElementRef app = axApplication(pid, .10);
+        prepareTree(app, pid);
         id window = display ? displayBrowserWindow(app, pid, display, &front) : attribute(app, @"AXFocusedWindow");
         if (!window) { CFRelease(app); return NULL; }
         AXUIElementRef focused = (__bridge AXUIElementRef)window;
@@ -952,8 +1108,7 @@ bool rd_restore_browser_source(int pid, uint32_t wid, const char *document) {
         if (!source) return false;
         if (display) {
             if (!CGDisplayIsActive(display) || (active != pid && active != wasForeground)) return false;
-            AXUIElementRef app = AXUIElementCreateApplication(pid);
-            AXUIElementSetMessagingTimeout(app, .1);
+            AXUIElementRef app = axApplication(pid, .1);
             NSDictionary *front = nil;
             id selected = displayBrowserWindow(app, pid, display, &front);
             CFRelease(app);
@@ -992,6 +1147,7 @@ bool rd_restore_browser_source(int pid, uint32_t wid, const char *document) {
         } else if (active != pid && ![browser activateWithOptions:0]) {
             return false;
         }
+        allowSlowAction(window);
         if (AXUIElementPerformAction(window, kAXRaiseAction) != kAXErrorSuccess) return false;
         AXUIElementSetAttributeValue(window, kAXMainAttribute, kCFBooleanTrue);
         for (unsigned i = 0; i < 16; i++) {
@@ -1011,8 +1167,7 @@ bool rd_place_launch(int pid, uint32_t wid, uint32_t display, const char *docume
             NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier != pid ||
             [top()[@"id"] unsignedIntValue] != wid)
             return false;
-        AXUIElementRef app = AXUIElementCreateApplication(pid);
-        AXUIElementSetMessagingTimeout(app, .12);
+        AXUIElementRef app = axApplication(pid, .12);
         id focused = attribute(app, @"AXFocusedWindow");
         if (!focused) { CFRelease(app); return false; }
         AXUIElementRef window = (__bridge AXUIElementRef)focused;
@@ -1044,6 +1199,7 @@ bool rd_place_launch(int pid, uint32_t wid, uint32_t display, const char *docume
         CGPoint position = CGPointMake(work.origin.x + MAX(0, (work.size.width - bounds.size.width) / 2),
                                        work.origin.y + MAX(0, (work.size.height - bounds.size.height) / 2));
         AXValueRef value = AXValueCreate(kAXValueCGPointType, &position);
+        allowSlowAction(window);
         bool moved = value && AXUIElementSetAttributeValue(window, kAXPositionAttribute, value) == kAXErrorSuccess;
         if (value) CFRelease(value);
         for (int attempt = 0; moved && attempt < 12; attempt++) {
@@ -1085,8 +1241,7 @@ char *rd_post_info(int pid) {
         NSRunningApplication *browser = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
         if (!browser || !AXIsProcessTrusted())
             return NULL;
-        AXUIElementRef app = AXUIElementCreateApplication(pid);
-        AXUIElementSetMessagingTimeout(app, .12);
+        AXUIElementRef app = axApplication(pid, .12);
         id win = attribute(app, @"AXFocusedWindow");
         CFRelease(app);
         if (!win)
@@ -1107,33 +1262,61 @@ char *rd_post_info(int pid) {
               @"document" : url});
     }
 }
-static BOOL pidAlreadyEnhanced(pid_t pid) {
-    static pid_t seen[32];
+static os_unfair_lock enhancedLock = OS_UNFAIR_LOCK_INIT;
+static pid_t enhancedPIDs[32];
+static BOOL pidEnhanced(pid_t pid) {
+    BOOL found = NO;
+    os_unfair_lock_lock(&enhancedLock);
+    for (int i = 0; i < 32; i++) {
+        if (enhancedPIDs[i] == pid) found = YES;
+        else if (enhancedPIDs[i] > 0 && kill(enhancedPIDs[i], 0) != 0) enhancedPIDs[i] = 0;
+    }
+    os_unfair_lock_unlock(&enhancedLock);
+    return found;
+}
+static void rememberEnhanced(pid_t pid) {
     static int next = 0;
-    static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
-    os_unfair_lock_lock(&lock);
-    for (int i = 0; i < 32; i++) {
-        if (seen[i] == pid) {
-            os_unfair_lock_unlock(&lock);
-            return YES;
-        }
-        if (seen[i] > 0 && kill(seen[i], 0) != 0)
-            seen[i] = 0;
-    }
+    os_unfair_lock_lock(&enhancedLock);
     int slot = -1;
-    for (int i = 0; i < 32; i++) {
-        if (seen[i] == 0) {
-            slot = i;
-            break;
-        }
-    }
+    for (int i = 0; i < 32 && slot < 0; i++)
+        if (enhancedPIDs[i] == 0 || enhancedPIDs[i] == pid) slot = i;
     if (slot < 0) {
         slot = next;
         next = (next + 1) % 32;
     }
-    seen[slot] = pid;
-    os_unfair_lock_unlock(&lock);
+    enhancedPIDs[slot] = pid;
+    os_unfair_lock_unlock(&enhancedLock);
+}
+// A toolbar is present long before the page it belongs to.
+static BOOL webTreeReady(AXUIElementRef app) {
+    id window = attribute(app, @"AXFocusedWindow") ?: attribute(app, @"AXMainWindow");
+    if (!window) return NO;
+    NSMutableArray *queue = [NSMutableArray arrayWithObject:window];
+    CFAbsoluteTime start = CFAbsoluteTimeGetCurrent();
+    for (NSUInteger i = 0; i < queue.count && i < 320 && CFAbsoluteTimeGetCurrent() - start < .15; i++) {
+        NSArray *values = browserAttributes((__bridge AXUIElementRef)queue[i]);
+        if (values.count != 3 || ![values[1] isKindOfClass:NSArray.class]) continue;
+        if ([values[0] isEqual:@"AXWebArea"]) {
+            if ([values[1] count]) return YES;
+            continue;
+        }
+        [queue addObjectsFromArray:values[1]];
+    }
     return NO;
+}
+// Chrome and Electron build their page tree only when asked, and finish after
+// the request returns. Wait once for it. A busy application that missed the
+// request is asked again on the next read.
+static void prepareTree(AXUIElementRef app, pid_t pid) {
+    if (pidEnhanced(pid)) return;
+    AXError enhanced = AXUIElementSetAttributeValue(app, CFSTR("AXEnhancedUserInterface"), kCFBooleanTrue);
+    AXError manual = AXUIElementSetAttributeValue(app, CFSTR("AXManualAccessibility"), kCFBooleanTrue);
+    if (enhanced == kAXErrorCannotComplete || manual == kAXErrorCannotComplete) return;
+    rememberEnhanced(pid);
+    NSRunningApplication *owner = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+    if (manual != kAXErrorSuccess && !isBrowserBundle(owner.bundleIdentifier)) return;
+    CFAbsoluteTime start = CFAbsoluteTimeGetCurrent();
+    while (!webTreeReady(app) && CFAbsoluteTimeGetCurrent() - start < 1.5) usleep(40000);
 }
 static double rectIoU(CGRect a, CGRect b) {
     CGRect inter = CGRectIntersection(a, b);
@@ -1142,44 +1325,52 @@ static double rectIoU(CGRect a, CGRect b) {
     double ua = CGRectGetWidth(a) * CGRectGetHeight(a) + CGRectGetWidth(b) * CGRectGetHeight(b) - ia;
     return ua > 0.0 ? ia / ua : 0.0;
 }
-// The Rust caller has already identified a browser. An absent or ambiguous
-// window must not be replaced with another window from the same process.
-bool rd_window_private(int pid, double x, double y, double w, double h) {
+// The Rust caller has already identified a browser. An absent window must not
+// be replaced with another one. When several windows share the same frame,
+// every one of them must be verified, so the match no longer matters.
+static RDPrivacy privacyForBounds(AXUIElementRef app, CGRect expected) {
+    NSArray *windows = attribute(app, @"AXWindows");
+    if (CGRectIsEmpty(expected) || ![windows isKindOfClass:NSArray.class]) return RDPrivacyUnknown;
+    RDPrivacy result = RDPrivacyUnknown;
+    BOOL unread = NO;
+    for (id entry in windows) {
+        NSArray *values = readTogether((__bridge AXUIElementRef)entry, @[@"AXSubrole", @"AXPosition", @"AXSize"]);
+        if (!values) { unread = YES; continue; }
+        if (![values[0] isEqual:@"AXStandardWindow"] ||
+            !nearlySameFrame(boundsOf(values[1], values[2]), expected)) continue;
+        RDPrivacy one = windowPrivacy((__bridge AXUIElementRef)entry);
+        if (one == RDPrivacyPrivate) return one;
+        if (one == RDPrivacyUnknown) unread = YES;
+        else result = one;
+    }
+    return unread ? RDPrivacyUnknown : result;
+}
+// 0: verified normal window. 1: private. 2: could not be verified.
+int rd_window_private(int pid, double x, double y, double w, double h) {
     @autoreleasepool {
-        if (!atomic_load(&incognitoShieldOn)) return false;
-        if (!AXIsProcessTrusted() || pid <= 0) return true;
-        AXUIElementRef app = AXUIElementCreateApplication(pid);
-        if (!app) return true;
-        AXUIElementSetMessagingTimeout(app, 0.08);
-        id win = standardWindowForBounds(app, @{@"bounds" : box(CGRectMake(x, y, w, h))});
-        bool blocked = browserWindowIsPrivate((__bridge AXUIElementRef)win);
+        if (!atomic_load(&incognitoShieldOn)) return RDPrivacyNormal;
+        if (!AXIsProcessTrusted() || pid <= 0) return RDPrivacyUnknown;
+        AXUIElementRef app = axApplication(pid, 0.12);
+        if (!app) return RDPrivacyUnknown;
+        RDPrivacy result = privacyForBounds(app, CGRectMake(x, y, w, h));
+        if (result == RDPrivacyUnknown) {
+            usleep(15000); // A window can close or finish opening between reads.
+            result = privacyForBounds(app, CGRectMake(x, y, w, h));
+        }
         CFRelease(app);
-        return blocked;
+        return result;
     }
 }
 char *rd_ax(int pid, double x, double y, double w, double h, const char *expectedPost) {
     @autoreleasepool {
         if (!AXIsProcessTrusted())
             return NULL;
-        AXUIElementRef app = AXUIElementCreateApplication(pid);
-        AXUIElementSetMessagingTimeout(app, 0.12);
-        if (!pidAlreadyEnhanced(pid)) {
-            AXUIElementSetAttributeValue(app, CFSTR("AXEnhancedUserInterface"), kCFBooleanTrue);
-            AXUIElementSetAttributeValue(app, CFSTR("AXManualAccessibility"), kCFBooleanTrue);
-            NSRunningApplication *owner = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
-            NSString *bundle = owner.bundleIdentifier.lowercaseString;
-            if ([bundle containsString:@"chrom"] || [bundle containsString:@"safari"] ||
-                [bundle containsString:@"edge"] || [bundle containsString:@"brave"]) {
-                for (int wait = 0; wait < 8; wait++) {
-                    usleep(15000);
-                    id probe = attribute(app, @"AXFocusedWindow");
-                    if (probe && [attribute((__bridge AXUIElementRef)probe, @"AXChildren") count] > 0)
-                        break;
-                }
-            }
-        }
+        AXUIElementRef app = axApplication(pid, 0.12);
+        prepareTree(app, pid);
         id win = attribute(app, @"AXFocusedWindow") ?: attribute(app, @"AXMainWindow");
         CGRect bounds = CGRectMake(x, y, w, h);
+        // A busy application is not the same as one without any controls.
+        BOOL unanswered = NO;
         NSString *pinnedPost = expectedPost ? [NSString stringWithUTF8String:expectedPost] : nil;
         NSString *pinnedAnalytics = [pinnedPost stringByAppendingString:@"/analytics"];
         if (expectedPost) {
@@ -1198,7 +1389,9 @@ char *rd_ax(int pid, double x, double y, double w, double h, const char *expecte
             if (!exact) {
                 id bestWin = (win && rectIoU(candidate, bounds) >= 0.80) ? win : nil;
                 double bestScore = bestWin ? rectIoU(candidate, bounds) : 0.0;
-                NSArray *windows = attribute(app, @"AXWindows");
+                CFTypeRef listed = NULL;
+                unanswered = AXUIElementCopyAttributeValue(app, kAXWindowsAttribute, &listed) == kAXErrorCannotComplete;
+                NSArray *windows = CFBridgingRelease(listed);
                 win = nil;
                 for (id v in windows) {
                     CGRect frame = axBounds((__bridge AXUIElementRef)v);
@@ -1219,7 +1412,7 @@ char *rd_ax(int pid, double x, double y, double w, double h, const char *expecte
             CFRelease(app);
         }
         if (!win)
-            return NULL;
+            return unanswered ? encoded(@{@"unread": @YES, @"partial": @YES}) : NULL;
         static NSSet *controls, *fields, *skipChildren, *containerRoles;
         static dispatch_once_t setsOnce;
         dispatch_once(&setsOnce, ^{
@@ -1251,8 +1444,9 @@ char *rd_ax(int pid, double x, double y, double w, double h, const char *expecte
         int count = 0;
         BOOL secure = NO;
         BOOL changed = NO;
+        BOOL dropped = NO;
         CFAbsoluteTime start = CFAbsoluteTimeGetCurrent();
-        while (stack.count > 0 && ++count <= 1800 && CFAbsoluteTimeGetCurrent() - start < .7) {
+        while (stack.count > 0 && ++count <= 4000 && CFAbsoluteTimeGetCurrent() - start < .7) {
             id obj = stack.lastObject;
             [stack removeLastObject];
             NSArray *v = readAttributes((__bridge AXUIElementRef)obj);
@@ -1340,8 +1534,10 @@ char *rd_ax(int pid, double x, double y, double w, double h, const char *expecte
                                           !CGRectIntersectsRect(cullBounds, r);
                 if (!offscreenLeafGroup) {
                     for (id child in [v[8] reverseObjectEnumerator]) {
-                        if (stack.count < 2200)
+                        if (stack.count < 6000)
                             [stack addObject:child];
+                        else
+                            dropped = YES;
                     }
                 }
             }
@@ -1357,7 +1553,10 @@ char *rd_ax(int pid, double x, double y, double w, double h, const char *expecte
             @"values" : values,
             @"secure" : @(secure),
             @"changed" : @(changed),
-            @"partial" : (stack.count || targets.count >= 240 || spans.count >= 800) ? @YES : @NO
+            // Part of the window was never read.
+            @"partial" : (stack.count || dropped || spans.count >= 800) ? @YES : @NO,
+            // Everything was read. Controls past the limit are kept as text.
+            @"many_controls" : targets.count >= 240 ? @YES : @NO
         });
     }
 }
@@ -1571,6 +1770,27 @@ static NSString *cgImageDigest(CGImageRef image) {
     hex[CC_SHA256_DIGEST_LENGTH * 2] = 0;
     return [NSString stringWithUTF8String:hex];
 }
+// Say what stopped a capture. Only a missing grant is a permission problem.
+static char *captureFailure(NSString *reason) { return encoded(@{@"error" : reason}); }
+static char *capturePayload(CGImageRef image, NSArray *words, bool ocr, bool needJpeg) {
+    // A later check may ask for the picture when the first one did not. Compare
+    // the same pixels either way, never a digest with an encoded picture.
+    NSString *digest = ocr || !needJpeg ? cgImageDigest(image) : @"";
+    if (!needJpeg)
+        return encoded(@{@"jpeg" : @"", @"digest" : digest, @"words" : words});
+    NSMutableData *data = [NSMutableData new];
+    CGImageDestinationRef dest = CGImageDestinationCreateWithData((__bridge CFMutableDataRef)data,
+                                                                  CFSTR("public.jpeg"), 1, NULL);
+    if (!dest)
+        return captureFailure(@"image");
+    CGImageDestinationAddImage(dest, image,
+        (__bridge CFDictionaryRef)@{(id)kCGImageDestinationLossyCompressionQuality : @.62});
+    BOOL ok = CGImageDestinationFinalize(dest);
+    CFRelease(dest);
+    if (!ok)
+        return captureFailure(@"image");
+    return encoded(@{@"jpeg" : [data base64EncodedStringWithOptions:0], @"digest" : digest, @"words" : words});
+}
 char *rd_capture(unsigned int wid, double x, double y, double w, double h, bool ocr, bool needJpeg) {
     @autoreleasepool {
         BOOL active = NO;
@@ -1578,11 +1798,11 @@ char *rd_capture(unsigned int wid, double x, double y, double w, double h, bool 
             active = feed && feed.windowID == wid;
         }
         if (!active && !CGPreflightScreenCaptureAccess())
-            return NULL;
+            return captureFailure(@"permission");
         if (@available(macOS 14.0, *)) {
             SCWindow *window = findWindow(wid);
             if (!window)
-                return NULL;
+                return captureFailure(CGPreflightScreenCaptureAccess() ? @"window" : @"permission");
             SCContentFilter *filter = [[SCContentFilter alloc] initWithDesktopIndependentWindow:window];
             SCStreamConfiguration *config = [SCStreamConfiguration new];
             double scale = MIN(1., (ocr ? 1560. : 940.) / MAX(w, h));
@@ -1607,7 +1827,7 @@ char *rd_capture(unsigned int wid, double x, double y, double w, double h, bool 
                                           }];
                 if (dispatch_semaphore_wait(ready, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC)) ||
                     !owner)
-                    return NULL;
+                    return captureFailure(CGPreflightScreenCaptureAccess() ? @"image" : @"permission");
             }
             CGImageRef image = (__bridge CGImageRef)owner;
             NSMutableArray *words = [NSMutableArray new];
@@ -1629,25 +1849,9 @@ char *rd_capture(unsigned int wid, double x, double y, double w, double h, bool 
                     }
                 }
             }
-            if (!needJpeg) {
-                return encoded(@{@"jpeg" : @"", @"digest" : cgImageDigest(image), @"words" : words});
-            }
-            NSMutableData *data = [NSMutableData new];
-            CGImageDestinationRef dest = CGImageDestinationCreateWithData((__bridge CFMutableDataRef)data,
-                                                                          CFSTR("public.jpeg"), 1, NULL);
-            if (!dest)
-                return NULL;
-            CGImageDestinationAddImage(
-                dest, image,
-                (__bridge CFDictionaryRef)
-                    @{(id)kCGImageDestinationLossyCompressionQuality : @.62});
-            BOOL ok = CGImageDestinationFinalize(dest);
-            CFRelease(dest);
-            if (!ok)
-                return NULL;
-            return encoded(@{@"jpeg" : [data base64EncodedStringWithOptions:0], @"digest" : @"", @"words" : words});
+            return capturePayload(image, words, ocr, needJpeg);
         }
-        return NULL;
+        return captureFailure(@"image");
     }
 }
 
@@ -1655,6 +1859,9 @@ static const int64_t rdTag = 0x52444658;
 static CFMachPortRef eventTap;
 static _Atomic bool listening = false;
 static void (*inputHandler)(bool);
+// Plain movement, in points. Without a handler any movement counts as input.
+static void (*moveHandler)(double, double);
+void rd_on_move(void (*callback)(double, double)) { moveHandler = callback; }
 static CGEventRef receive(CGEventTapProxy proxy, CGEventType type, CGEventRef event, void *context) {
     (void)proxy;
     (void)context;
@@ -1669,6 +1876,11 @@ static CGEventRef receive(CGEventTapProxy proxy, CGEventType type, CGEventRef ev
     }
     if (CGEventGetIntegerValueField(event, kCGEventSourceUserData) == rdTag)
         return event;
+    if (type == kCGEventMouseMoved && moveHandler) {
+        moveHandler(CGEventGetDoubleValueField(event, kCGMouseEventDeltaX),
+                    CGEventGetDoubleValueField(event, kCGMouseEventDeltaY));
+        return event;
+    }
     bool esc = type == kCGEventKeyDown && CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode) == 53;
     if (esc && CGEventGetIntegerValueField(event, kCGKeyboardEventAutorepeat))
         return event;
@@ -1757,12 +1969,22 @@ bool rd_focus(int pid, unsigned int wid) {
         if (front.processIdentifier != getpid())
             return false;
         NSRunningApplication *target = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
-        if (!target || ![target activateWithOptions:0])
+        if (!target)
             return false;
-        for (int i = 0; i < 60; i++) {
-            if (NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier == pid)
-                return true;
-            usleep(4000);
+        // macOS may decline an activation that the active app did not offer.
+        for (int attempt = 0; attempt < 2; attempt++) {
+            onMain(^{
+                [NSApp yieldActivationToApplication:target];
+                [target activateWithOptions:0];
+            });
+            for (int i = 0; i < 125; i++) {
+                pid_t now = NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
+                if (now == pid)
+                    return true;
+                if (now != getpid())
+                    return false;
+                usleep(4000);
+            }
         }
         return false;
     }
@@ -1811,7 +2033,7 @@ static bool pointReaches(int pid, unsigned int window, CGPoint point) {
     AXUIElementRef system = AXUIElementCreateSystemWide();
     if (!system)
         return false;
-    AXUIElementSetMessagingTimeout(system, .08);
+    // A timeout on this reference would change the limit for every later read.
     AXUIElementRef target = NULL;
     AXError status = AXUIElementCopyElementAtPosition(system, point.x, point.y, &target);
     CFRelease(system);
@@ -1886,6 +2108,28 @@ int rd_hit(int pid, unsigned int wid, double x, double y) {
         return 6;
     }
 }
+// Keys go to the focused window of the front app, wherever the pointer is.
+// 0: ready. 1: no input monitor. 2: another app is in front. 4: another window
+// of this app would receive them.
+static BOOL typingReaches(pid_t pid, uint32_t wid, NSArray *windows, BOOL (^focus)(CGRect *)) {
+    for (NSDictionary *d in windows) {
+        if ([d[(id)kCGWindowOwnerPID] intValue] != pid || !windowInfo(d)) continue;
+        if ([d[(id)kCGWindowNumber] unsignedIntValue] == wid) return YES;
+        CGRect focused = CGRectZero;
+        if (!mayBeTransient(d, windows) || !focus(&focused)) return NO;
+        return [underTransient(d, windows, focused)[(id)kCGWindowNumber] unsignedIntValue] == wid;
+    }
+    return NO;
+}
+int rd_key_ready(int pid, uint32_t wid) {
+    @autoreleasepool {
+        if (!atomic_load(&listening)) return 1;
+        if (NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier != pid) return 2;
+        if (!typingReaches(pid, wid, visibleWindows(), ^BOOL(CGRect *frame) { return focusedFrame(pid, frame); }))
+            return 4;
+        return NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier == pid ? 0 : 2;
+    }
+}
 // A single accessibility edit avoids racing WebKit or Chrome when a textarea
 // grows. Bind both the write and the readback to the focused Grok document.
 int rd_grok_prompt(int pid, const uint16_t *chars, int count, bool insert) {
@@ -1893,8 +2137,7 @@ int rd_grok_prompt(int pid, const uint16_t *chars, int count, bool insert) {
         if (!atomic_load(&listening) ||
             NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier != pid)
             return -1;
-        AXUIElementRef app = AXUIElementCreateApplication(pid);
-        AXUIElementSetMessagingTimeout(app, 0.15);
+        AXUIElementRef app = axApplication(pid, 0.15);
         id field = attribute(app, @"AXFocusedUIElement"), window = attribute(app, @"AXFocusedWindow");
         CFRelease(app);
         if (!field || !window)
@@ -1924,13 +2167,44 @@ int rd_grok_prompt(int pid, const uint16_t *chars, int count, bool insert) {
         return 1;
     }
 }
+// A field that already had focus proves nothing about a click elsewhere.
+// Remember it before the click, then remember the field the click reached.
+static os_unfair_lock focusLock = OS_UNFAIR_LOCK_INIT;
+static id focusBefore, focusReached;
+static void setFocusMarks(id before, id reached) {
+    os_unfair_lock_lock(&focusLock);
+    id oldBefore = focusBefore, oldReached = focusReached;
+    focusBefore = before;
+    focusReached = reached;
+    os_unfair_lock_unlock(&focusLock);
+    (void)oldBefore; (void)oldReached;
+}
+void rd_mark_focus(int pid) {
+    @autoreleasepool {
+        AXUIElementRef app = axApplication(pid, 0.1);
+        id field = attribute(app, @"AXFocusedUIElement");
+        CFRelease(app);
+        setFocusMarks(field, nil);
+    }
+}
+static BOOL fieldAccepts(id field, CGRect frame, CGPoint point) {
+    os_unfair_lock_lock(&focusLock);
+    id before = focusBefore, reached = focusReached;
+    os_unfair_lock_unlock(&focusLock);
+    // Editors such as Google Docs type into a tiny hidden field. It cannot be
+    // a different field that the user can see.
+    BOOL proxy = frame.size.width <= 2 || frame.size.height <= 2;
+    if (![field isEqual:reached] && !proxy && !CGRectContainsPoint(CGRectInset(frame, -4, -4), point) &&
+        [field isEqual:before]) return NO;
+    setFocusMarks(before, field);
+    return YES;
+}
 bool rd_text_focus(int pid, double x, double y) {
     @autoreleasepool {
         if (!atomic_load(&listening) ||
             NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier != pid)
             return false;
-        AXUIElementRef app = AXUIElementCreateApplication(pid);
-        AXUIElementSetMessagingTimeout(app, 0.1);
+        AXUIElementRef app = axApplication(pid, 0.1);
         id field = attribute(app, @"AXFocusedUIElement");
         CFRelease(app);
         if (!field)
@@ -1954,7 +2228,7 @@ bool rd_text_focus(int pid, double x, double y) {
             return false;
         NSString *role = validText(arr[1]);
         if ([textRoles containsObject:role])
-            return true;
+            return fieldAccepts(field, boundsOf(arr[2], arr[3]), CGPointMake(x, y));
         if ([groupRoles containsObject:role]) {
             CGRect r = boundsOf(arr[2], arr[3]);
             return r.size.width > 1 && r.size.height > 1 && CGRectContainsPoint(r, CGPointMake(x, y));
@@ -2015,8 +2289,7 @@ static BOOL focusedBrowserMatchesWindow(int pid, uint32_t wid, id focused) {
             [entry[(id)kCGWindowOwnerPID] intValue] != pid) continue;
         NSDictionary *pinned = windowInfo(entry);
         if (!pinned) return NO;
-        AXUIElementRef app = AXUIElementCreateApplication(pid);
-        AXUIElementSetMessagingTimeout(app, .1);
+        AXUIElementRef app = axApplication(pid, .1);
         id expected = standardWindowForBounds(app, pinned);
         CFRelease(app);
         return [expected isEqual:focused];
@@ -2034,8 +2307,7 @@ static NSArray *focusedBrowserTabs(int pid, uint32_t wid, BOOL input) {
     pid_t active = NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
     if ((active != pid && (active != getpid() || atomic_load(&lastExternalApp) != pid))
         || (input && !atomic_load(&listening))) return nil;
-    AXUIElementRef app = AXUIElementCreateApplication(pid);
-    AXUIElementSetMessagingTimeout(app, .1);
+    AXUIElementRef app = axApplication(pid, .1);
     id window = attribute(app, @"AXFocusedWindow");
     CFRelease(app);
     if (!window) return nil;
@@ -2134,6 +2406,7 @@ char *rd_chrome_close_target(int pid, uint32_t wid, const char *name, void **but
 bool rd_finish_chrome_close(void *button, int pid, bool press) {
     @autoreleasepool {
         id item = CFBridgingRelease(button);
+        if (item) allowSlowAction((__bridge AXUIElementRef)item);
         return press && item && atomic_load(&listening) &&
                NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier == pid &&
                AXUIElementPerformAction((__bridge AXUIElementRef)item, kAXPressAction) == kAXErrorSuccess;
@@ -2179,6 +2452,7 @@ bool rd_select_browser_tab_for_close(int pid, uint32_t wid, uint64_t tabID) {
             if (!tab) return false;
         }
         if (NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier != pid) return false;
+        allowSlowAction((__bridge AXUIElementRef)tab);
         if (!browserTabSelected(tab) &&
             AXUIElementPerformAction((__bridge AXUIElementRef)tab, kAXPressAction) != kAXErrorSuccess)
             return false;
@@ -2384,11 +2658,11 @@ bool rd_window_action(int pid, uint32_t wid, int action, uint32_t targetDisplay)
             return false;
         NSDictionary *front = top();
         if ([front[@"id"] unsignedIntValue] != wid || [front[@"pid"] intValue] != pid) return false;
-        AXUIElementRef app = AXUIElementCreateApplication(pid);
-        AXUIElementSetMessagingTimeout(app, .12);
+        AXUIElementRef app = axApplication(pid, .12);
         id target = standardWindowForBounds(app, front);
         if (!target || [top()[@"id"] unsignedIntValue] != wid) { CFRelease(app); return false; }
         AXUIElementRef window = (__bridge AXUIElementRef)target;
+        allowSlowAction(window);
         if (action == 5) {
             bool ok = AXUIElementSetAttributeValue(window, kAXMinimizedAttribute, kCFBooleanTrue) == kAXErrorSuccess;
             CFRelease(app);

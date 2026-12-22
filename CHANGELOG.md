@@ -2,6 +2,59 @@
 
 All notable changes to Hover are documented here.
 
+## [Unreleased]
+
+### Hover acts instead of only answering
+- “Can you close this tab?”, “refresh the page”, “search for cats” and similar requests now go to the desktop, with or without Decision 2. Questions and small talk still get an answer.
+- When one click is not enough, Hover plans the steps instead of stopping with “Target is still ambiguous”.
+- “Try again” repeats your last request. A short reply to a question from Hover continues the task.
+- If the model decides not to act, you now see its reason. An unverified result keeps the model’s report and says what to check.
+- “Run my Daily Digest workflow” runs a saved workflow by name.
+
+### Fewer runs that stop early
+- A page that changes while Hover reads it is read again. A harmless, unreviewed click is chosen again when the page moves. An approved action still stops if the screen changed.
+- On Mac and Windows, a mouse twitch under 6 pixels no longer pauses a task. Longer moves, clicks, keys, scrolling and double Escape work as before.
+- Moving the mouse while Hover picks a target pauses the task and waits for Resume, instead of ending it.
+- A click that opens a new window of the same app counts as a result. Copy, save and scrolling to the end no longer fail because nothing visibly changed.
+- Several controls with one label: Hover looks for the row, or asks which one you mean.
+- Slow apps and pages get up to 11 seconds to open before follow-up steps are cancelled. Sites that move to their www or https address are recognized.
+- With several displays, a desktop request uses the window in front, not the one on Hover’s display.
+
+### Mac
+- Two browser windows of the same size, or many open tabs, no longer look like a private window. If Hover cannot check, it says so and reads nothing.
+- Clicking text that Hover can only see as pixels works with window images turned off.
+- Typing in an address or search bar no longer stops when suggestions open. Shortcuts and Enter work when a panel floats over the middle of the window.
+- The first command in Slack, Notion, VS Code and similar apps waits for their controls to load.
+- Hover mentions Screen Recording only when that permission is missing.
+
+### Setup and models
+- Hover finds Claude Code and Codex installed through nvm, fnm, asdf, mise, nodenv, n, Yarn or MacPorts, even when opened from Finder.
+- The bar says what is missing when the chosen model cannot run. Connecting a service switches to it only if your current model cannot run, and Hover tells you.
+- Errors say whether to fix a key, a model ID, a usage limit or an outdated CLI. An unfinished browser sign-in no longer blocks other requests.
+- Tasks no longer stop because a model added a sentence around its answer. Local models and command line tools get more time per step.
+
+- When no model is ready, both the bar and the console say so and take you to the right page. Choosing ChatGPT or Claude after signing in takes effect right away.
+- Mac setup steps come in the right order and say when Hover needs to restart for Screen Recording.
+- Changing the mode elsewhere no longer blocks saving your Connections edits. A pasted key stays in place if it could not be saved, and the microphone list updates when you allow access or plug in a device.
+- You can edit and retry a request after it fails or you stop it. More stop messages say what to do next.
+
+### Voice
+- Spoken tasks can run past 85 seconds, except on Fish Audio Live 3, which has its own limit.
+- When a spoken task stops or a provider ends the call, Hover says why on every voice service.
+- Calls started from the console show “Starting voice” and say why they failed. A second click on the mic no longer hangs up a call that is still connecting, and Space no longer starts a call while you scroll other pages.
+- Muting right after you speak no longer leaves your request unanswered. Space stops the rest of a Gemini or Duplex reply.
+- Fish Realtime speaks the result of every step and survives a failed reply. Duplex tries another connection when a network blocks WebRTC.
+
+### Windows and Linux
+- Windows: Hover no longer mistakes the taskbar or an invisible window for your app, and waits for Windows to finish switching. Long pages are read faster, including the part you scrolled to.
+- Windows: menu items can be clicked, left-handed mouse settings work, and apps such as Slack and Discord can open from their Start menu shortcut.
+- Linux: sign-in no longer hangs while the browser is open. A window Hover cannot finish reading is no longer called protected.
+
+### Web and search
+- “Open YouTube in a new tab” and “YouTube is not loading” no longer start a YouTube search. Google Maps, Sheets, Slides and Meet open directly, and “Pull up Twitter” opens X.
+- “Find the latest email from Sarah” looks on your computer instead of the web.
+- You can look at another window while Grok writes. One post that fails to load no longer hides the rest.
+
 ## [0.9.4] - 2026-12-22
 
 ### Screen access

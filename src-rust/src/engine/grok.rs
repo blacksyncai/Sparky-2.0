@@ -53,6 +53,17 @@ fn status_links(page: &XPage) -> Vec<String> {
         })
         .collect()
 }
+/// `true` when the vote agrees with the page. Before the prompt is sent, any
+/// doubt stops the run. After that the page itself shows the state, so an
+/// unsure vote must not throw the reply away.
+fn weigh(choice: &str, confidence: f64, expected: &str, before_input: bool) -> Result<bool> {
+    let agrees = choice == expected && confidence >= 0.5;
+    ensure!(
+        agrees || !before_input,
+        "Decision 2 could not confirm the next step. Stopped without repeating an action."
+    );
+    Ok(agrees)
+}
 fn on_grok(url: &str) -> bool {
     url == GROK
         || url.starts_with("https://x.com/i/grok?")
@@ -217,6 +228,25 @@ struct PostCheck<'a> {
     url: &'a str,
 }
 
+/// One linked post never appeared. The browser is still on that address, so
+/// the next link can be checked.
+#[derive(Debug)]
+struct PostMissing;
+impl std::fmt::Display for PostMissing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("The post did not load in X. I could not verify its contents.")
+    }
+}
+impl std::error::Error for PostMissing {}
+
+/// Whether the Grok page Hover is waiting on is in front. Reads only the front
+/// window's identity and address, never another window's contents.
+fn grok_in_front(info: &crate::platform::LaunchInfo, pid: u32, window: u64) -> bool {
+    info.pid == pid
+        && (info.window == 0 || window == 0 || u64::from(info.window) == window)
+        && on_grok(&info.document)
+}
+
 enum Progress {
     Composer,
     Generating,
@@ -229,6 +259,7 @@ impl Run<'_> {
         if !c.can_decide()? {
             return Ok(());
         }
+        let before_input = matches!(state, Progress::Composer);
         let (empty, streaming, links, checked, expected) = match state {
             Progress::Composer => (true, false, 0, 0, "ask_grok"),
             Progress::Generating => (false, true, 0, 0, "wait"),
@@ -277,7 +308,10 @@ impl Run<'_> {
             )?;
             return Ok(());
         };
-        let (choice, confidence, usage) = decision::progress_answer(&value)?;
+        let (choice, confidence, usage) = match decision::progress_answer(&value) {
+            Err(_) if !before_input => return Ok(()),
+            answer => answer?,
+        };
         c.record(&usage)?;
         let pick = Pick {
             model: decision::MODEL.into(),
@@ -302,11 +336,17 @@ impl Run<'_> {
         if !self.via.contains("Decision 2") {
             self.via.push_str(" + Decision 2");
         }
-        ensure!(
-            choice == expected && confidence >= 0.5,
-            "Decision 2 could not confirm the next step. Stopped without repeating an action."
-        );
-        Ok(())
+        if weigh(&choice, confidence, expected, before_input)? {
+            return Ok(());
+        }
+        self.log(
+            "observed",
+            "Using verified browser state",
+            "Decision 2 was unsure",
+            None,
+            None,
+            None,
+        )
     }
     async fn inspect_post(
         &mut self,
@@ -392,13 +432,17 @@ impl Run<'_> {
                     return Ok(row);
                 }
             }
-            ensure!(
-                start.elapsed().as_secs() < 9,
-                "The post did not load in X. I could not verify its contents."
-            );
+            if start.elapsed().as_secs() >= 9 {
+                return Err(PostMissing.into());
+            }
             tokio::time::sleep(Duration::from_millis(poll_ms)).await;
             poll_ms = (poll_ms + 30).min(165);
         }
+    }
+    async fn grok_visible(&self, pid: u32, window: u64) -> Result<bool> {
+        let dev = self.engine.device.clone();
+        let info = tokio::task::spawn_blocking(move || dev.launch_info(Some(pid))).await?;
+        Ok(info.is_ok_and(|info| grok_in_front(&info, pid, window)))
     }
     fn grok_submission(&mut self, verified: bool) -> Result<Value> {
         let answer = if verified {
@@ -581,8 +625,40 @@ impl Run<'_> {
         let mut response_url = String::new();
         let mut stable = Instant::now();
         let start = Instant::now();
+        let mut away = false;
         let links = loop {
-            let frame = self.grok_frame(pid, window).await?;
+            // The user may look at something else while Grok writes. Skip this
+            // read and wait for the page to come back.
+            self.ready().await?;
+            let frame = if self.grok_visible(pid, window).await? {
+                match self.grok_frame(pid, window).await {
+                    Ok(frame) => Some(frame),
+                    // The front window changed between the check and the read.
+                    Err(_) if !self.grok_visible(pid, window).await? => None,
+                    Err(error) => return Err(error),
+                }
+            } else {
+                None
+            };
+            let Some(frame) = frame else {
+                if !away {
+                    away = true;
+                    self.log(
+                        "observed",
+                        "Waiting for the Grok page to come back to the front",
+                        "Nothing else is read",
+                        None,
+                        None,
+                        None,
+                    )?;
+                }
+                ensure!(start.elapsed().as_secs() < 90, "The Grok page was not in front, so I could not read the reply. The conversation is still open. No retry sent.");
+                // Do not count time away as a settled reply.
+                stable = Instant::now();
+                tokio::time::sleep(Duration::from_millis(480)).await;
+                continue;
+            };
+            away = false;
             ensure!(
                 on_grok(&frame.x_page.url),
                 "Grok lost focus. I stopped without repeating the request."
@@ -638,7 +714,8 @@ impl Run<'_> {
         } else {
             response_url
         };
-        for url in links.into_iter().take(wanted) {
+        let mut missing = 0;
+        for (index, url) in links.into_iter().take(wanted).enumerate() {
             self.ready().await?;
             let result = self
                 .inspect_post(
@@ -648,7 +725,7 @@ impl Run<'_> {
                         pid,
                         window,
                         count,
-                        checked: rows.len(),
+                        checked: index,
                         expected_url: &expected_url,
                         url: &url,
                     },
@@ -659,6 +736,19 @@ impl Run<'_> {
                     expected_url = url;
                     rows.push(row);
                 }
+                Err(error) if error.is::<PostMissing>() => {
+                    self.ready().await?;
+                    self.log(
+                        "observed",
+                        "Skipped a post that did not load",
+                        &url,
+                        None,
+                        None,
+                        None,
+                    )?;
+                    missing += 1;
+                    expected_url = url;
+                }
                 Err(error) if !rows.is_empty() => {
                     self.ready().await?;
                     interruption = Some(c.k.redactor.display(&error.to_string()));
@@ -667,7 +757,14 @@ impl Run<'_> {
                 Err(error) => return Err(error),
             }
         }
-        ensure!(!rows.is_empty(), "No posts could be verified.");
+        ensure!(
+            !rows.is_empty(),
+            if missing > 0 {
+                "None of the linked posts loaded in X. The Grok conversation is still open."
+            } else {
+                "No posts could be verified."
+            }
+        );
         self.engine.lock.hands_off(self.ticket);
         if interruption.is_none() {
             if let Err(error) = self
@@ -675,7 +772,7 @@ impl Run<'_> {
                     c,
                     goal,
                     Progress::Posts {
-                        links: count,
+                        links: rows.len(),
                         checked: rows.len(),
                     },
                 )
@@ -684,6 +781,13 @@ impl Run<'_> {
                 self.ready().await?;
                 interruption = Some(c.k.redactor.display(&error.to_string()));
             }
+        }
+        if missing > 0 && interruption.is_none() {
+            interruption = Some(if missing == 1 {
+                "One linked post did not load.".to_owned()
+            } else {
+                format!("{missing} linked posts did not load.")
+            });
         }
         if rows.iter().all(|r| r["likes"].is_u64()) {
             rows.sort_by_key(|row| std::cmp::Reverse(row["likes"].as_u64()));
@@ -708,6 +812,34 @@ impl Run<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_the_waiting_grok_page_counts_as_in_front() {
+        let info = |pid, window, document: &str| crate::platform::LaunchInfo {
+            pid,
+            window,
+            document: document.into(),
+            ..Default::default()
+        };
+        let page = "https://x.com/i/grok?conversation=1";
+        assert!(grok_in_front(&info(7, 3, page), 7, 3));
+        assert!(grok_in_front(&info(7, 0, page), 7, 3));
+        for other in [
+            info(8, 3, page),
+            info(7, 4, page),
+            info(7, 3, "https://mail.google.com/"),
+            info(0, 0, ""),
+        ] {
+            assert!(!grok_in_front(&other, 7, 3));
+        }
+    }
+    #[test]
+    fn an_unsure_vote_stops_only_before_the_prompt_is_sent() {
+        assert!(weigh("ask_grok", 0.9, "ask_grok", true).unwrap());
+        assert!(weigh("ask_grok", 0.4, "ask_grok", true).is_err());
+        assert!(weigh("wait", 0.9, "ask_grok", true).is_err());
+        assert!(!weigh("wait", 0.4, "wait", false).unwrap());
+        assert!(!weigh("compare", 0.9, "inspect", false).unwrap());
+    }
     #[test]
     fn engagement_uses_the_selected_posts_group_and_a_shared_metric() {
         let url = "https://x.com/example/status/1211111111111111111";
