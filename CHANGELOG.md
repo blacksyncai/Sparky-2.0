@@ -2,6 +2,12 @@
 
 All notable changes to Hover are documented here.
 
+## [0.9.1] - 2026-12-22
+
+### Typing on Mac
+- A transparent Notification Center window on macOS 27 could block approved typing in TextEdit. Hover now checks the target app and exact window under that surface on Quartz layer 23, as it already did on layer 21. Input still stops if either check fails.
+- Thanks to [@ogreen111](https://github.com/ogreen111) for the [report](https://github.com/promptadvisers/hover/issues/21), [fix and regression tests](https://github.com/promptadvisers/hover/pull/22).
+
 ## [0.9.0] - 2026-12-21
 
 ### Voice and setup

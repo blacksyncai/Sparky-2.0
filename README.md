@@ -134,6 +134,8 @@ Try **Open a new tab** with your browser in front. Hover checks for exactly one 
 
 To try typing on Mac, bring an empty plain text document in TextEdit to the front. In Safety mode, enter **Type hello from Hover** in Hover. Check that the card says **Type in Text field** and shows **hello from Hover** before approving. Hover checks the text twice in the same window. If it cannot verify the result, it stops. Check the document before trying again.
 
+[Hover 0.9.1](CHANGELOG.md#091---2026-12-22) fixes a false “A different app is covering this control” warning on macOS 27 when Notification Center is transparent. If a banner covers the field, wait for it to clear before trying again.
+
 On Mac, bring a Chrome window with 2 to 256 tabs to the front. Try **Close the Example Domain tab in Chrome** with a disposable tab. Use its full title. Hover looks for one match with a visible **Close** button, asks for approval in Safety mode, then checks that every other tab is still there. This built-in command currently requires Chrome’s English **Close** label. It stops if two tabs share the title or if it cannot verify the button. Check for an unsaved-changes dialog before trying again.
 
 For a named button, try **Can you select the Refresh button?** To start in another app, name the app first, as in **Switch to Notes then click New Note**. Hover checks the destination before acting. A question such as **How do I create a note?** asks for an explanation.
