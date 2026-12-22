@@ -98,6 +98,16 @@ test('A complete Firecrawl summary can play beyond the live stream buffer limit'
   assert.equal(call.workflowReceipt, null)
 })
 
+test('Screen read receipts distinguish capture, policy and execution failures', () => {
+  const why = (receipt) => voiceLine({ type: 'tool', name: 'inspect_screen', ok: false, receipt }).text
+  assert.match(why('screen_capture_failed'), /Could not capture/)
+  assert.match(why('screen_read_blocked'), /model was not asked/)
+  assert.match(why('screen_read_browser'), /Browser Guard/)
+  assert.match(why('screen_model_image'), /image obtained.*execution model/)
+  assert.match(why('screen_model_no_image'), /without a usable image/)
+  assert.match(why('screen_model_text'), /Window text read/)
+})
+
 test('Voice distinguishes an offline listener from a missing grant or a blocked result', () => {
   const event = { type: 'tool', name: 'run_desktop_task', ok: false, error: 'private detail' }
   const offline = voiceLine({ ...event, receipt: 'monitor_offline' })

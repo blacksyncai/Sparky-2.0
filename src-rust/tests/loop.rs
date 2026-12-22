@@ -1458,6 +1458,60 @@ async fn screen_questions_only_send_opted_in_window_content() {
 }
 
 #[tokio::test]
+async fn screen_read_stops_distinguish_policy_from_execution_without_disclosing_window_data() {
+    use axum::{Json, Router};
+    use reflexdesk::{bridge::client_tool, settings::Vessel};
+    use serde_json::{json, Value};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let (tx, mut requests) = tokio::sync::mpsc::unbounded_channel();
+    let app = Router::new().fallback(move |Json(body): Json<Value>| async move {
+        tx.send(body.to_string().contains("image_url")).unwrap();
+        Json(json!({"error":{"message":"private provider detail"}}))
+    });
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    for (secret, injection, pixels, expected, sent) in [
+        (true, false, true, "Protected window excluded", None),
+        (false, true, true, "untrusted instructions", None),
+        (false, false, true, "obtained a window image", Some(true)),
+        (false, false, false, "window text", Some(false)),
+    ] {
+        let lab = Lab::new(
+            TestWindow {
+                private_field: secret,
+                malicious: injection,
+                ..Default::default()
+            },
+            0,
+            false,
+        );
+        {
+            let mut prefs = lab.rt.prefs.write().unwrap();
+            prefs.vessel = Vessel::Local;
+            prefs.local_url = url.clone();
+            prefs.reflex = false;
+            prefs.screen = true;
+            prefs.pixels = pixels;
+        }
+        let error = client_tool(
+            &lab.rt,
+            "inspect_screen",
+            json!({"question":"What does the screen say?"}),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains(expected), "{error}");
+        assert!(!error.contains("private provider detail") && !error.contains("Weekly"));
+        assert_eq!(requests.try_recv().ok(), sent);
+        assert!(requests.try_recv().is_err());
+        assert_eq!(lab.count(), 0);
+    }
+    server.abort();
+}
+
+#[tokio::test]
 async fn voice_tools_apply_screen_memory_and_public_source_constraints() {
     use reflexdesk::bridge::client_tool;
     use serde_json::json;

@@ -200,6 +200,8 @@ To approve by keyboard, start with **Cancel** focused. Press Tab (Option+Tab on 
 
 </details>
 
+**If a voice screen read stops**, check the **Read screen** entry in the voice transcript. A capture error means Hover could not get a picture of that window. A local safety stop means Hover withheld the screen from the execution model. **Window image obtained** confirms a local image was available before redaction. It does not confirm the model received it. If the model failed to answer, try a plain text question with the same execution model, then compare with **Include window images** off.
+
 **Incognito shield is on by default.** Hover skips detected private browser windows before reading page content or taking a screenshot (`V19`). Find the switch under **Connections > Desktop access**. Password managers and password fields stay blocked even if you turn it off.
 
 <details>

@@ -136,9 +136,42 @@ const STOP_REASONS: &[StopReason] = &[
         &["The window is still loading. Try again once it settles."],
     ),
     (
+        "screen_capture_failed",
+        "Hover could not capture that window. Bring it to the front and check Screen Recording in Desktop setup.",
+        &[
+            "Couldn’t find that window to take its picture. It may have closed. Try again.",
+            "Couldn’t take a picture of that window. Try again.",
+        ],
+    ),
+    (
+        "screen_read_blocked",
+        crate::engine::READ_BLOCK,
+        &[crate::engine::READ_BLOCK],
+    ),
+    (
+        "screen_read_browser",
+        crate::engine::READ_BROWSER_BLOCK,
+        &[crate::engine::READ_BROWSER_BLOCK],
+    ),
+    (
+        "screen_model_image",
+        crate::engine::READ_MODEL_IMAGE,
+        &[crate::engine::READ_MODEL_IMAGE],
+    ),
+    (
+        "screen_model_no_image",
+        crate::engine::READ_MODEL_NO_IMAGE,
+        &[crate::engine::READ_MODEL_NO_IMAGE],
+    ),
+    (
+        "screen_model_text",
+        crate::engine::READ_MODEL_TEXT,
+        &[crate::engine::READ_MODEL_TEXT],
+    ),
+    (
         "desktop_window",
         "No app window is in front. Open or select the app first.",
-        &["No window available", "Choose an application window", "Focus a desktop window first"],
+        &["No window available", "Choose an application window", "Focus a desktop window first", "No visible app window on that display", "No usable target window"],
     ),
     (
         "desktop_unverified",
@@ -1378,6 +1411,34 @@ mod tests {
         assert_eq!(receipt("run_desktop_task", &Err(private)), "stopped");
         let unsupported = anyhow::anyhow!("Screen capture unavailable");
         assert!(access_error("save_memory", &unsupported).is_none());
+    }
+
+    #[test]
+    fn screen_read_failures_explain_the_stage_with_fixed_text_only() {
+        for (message, expected) in [
+            (
+                "Couldn’t take a picture of that window. Try again.",
+                "screen_capture_failed",
+            ),
+            (crate::engine::READ_BLOCK, "screen_read_blocked"),
+            (crate::engine::READ_BROWSER_BLOCK, "screen_read_browser"),
+            (crate::engine::READ_MODEL_IMAGE, "screen_model_image"),
+            (crate::engine::READ_MODEL_NO_IMAGE, "screen_model_no_image"),
+            (crate::engine::READ_MODEL_TEXT, "screen_model_text"),
+            ("No usable target window", "desktop_window"),
+            ("Protected window excluded", "desktop_private"),
+            (
+                "Screen capture unavailable. Check Screen Recording permission.",
+                "screen_recording",
+            ),
+        ] {
+            let result = Err(anyhow::anyhow!(message));
+            assert_eq!(receipt("inspect_screen", &result), expected);
+            let private = anyhow::anyhow!("{message} private window title");
+            assert!(!tool_error("inspect_screen", &private)
+                .to_string()
+                .contains("private window title"));
+        }
     }
 
     #[test]
