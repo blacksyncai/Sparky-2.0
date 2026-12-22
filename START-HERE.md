@@ -76,6 +76,12 @@ Open **Console > Connections > Execution** and pick one route:
 3. For clicking and typing inside apps on macOS, open **Desktop setup** from the mode menu and enable **Accessibility** and **Input Monitoring** (plus **Screen Recording** for screenshots and **Microphone** for voice).
 4. When running via `npm run dev`, macOS attaches permissions to the terminal app that launched Hover. Building a signed local bundle (`python3 scripts/macos-signing.py init` then `scripts/build-macos-app.sh`) gives Hover.app its own stable identity across rebuilds.
 
+## Let Hover read a window
+
+On first launch, choose **Use Safety** and then **Share text**, or choose **Done** to leave reading off. To include a picture, open **Connections > Desktop access**, enable **Read the active window** and **Include window images**, then click **Save settings**. On macOS, check Screen Recording. End any active call before saving.
+
+Bring a sample window forward and ask **“What’s on my screen?”** The execution model answers using the active window. You can keep approvals on. [See the screen setup choices](README.md#ask-gemini-about-your-screen).
+
 ## Voice setup checklist
 
 Voice is configured separately from your main text model, so you can pair any brain (Claude, Codex, Gemini, OpenRouter, or local) with any voice option:

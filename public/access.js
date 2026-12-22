@@ -32,8 +32,8 @@ export function accessPrompt(state, issue = '', setup = false) {
     return {
       enable,
       steps: [],
-      label: 'Enable desktop',
-      hint: 'Share active window labels with your model to use desktop controls.',
+      label: 'Screen off',
+      hint: 'Share the active window’s title, labels and text with your model. Images stay off.',
     }
   if (steps.length) {
     const reveal = !!state.can_reveal && steps.some(([key]) => ['accessibility', 'monitor'].includes(key))

@@ -43,7 +43,8 @@ pub(crate) fn instructions(native: bool) -> String {
         "Send requests to save, list or use a workflow to run_desktop_task. ",
         "Pass through the full goal, constraints, references to earlier actions and display wording. Your screen means the display with the Hover widget. ",
         "A request to open several links, results or headlines means the page already on screen unless the caller names another site. A request to change how an image looks means adjusting the current Studio image, not generating a new one. ",
-        "Use inspect_screen to answer questions about a window, research_with_firecrawl for web research, save_memory to save a fact, and recall_memory to find a saved fact. {} ",
+        "When asked to see, view or describe the current screen or window, call inspect_screen with the caller's question before answering. It checks the active window on demand. Never claim a continuous video feed. ",
+        "Use research_with_firecrawl for web research, save_memory to save a fact, and recall_memory to find a saved fact. {} ",
         "When the caller corrects themselves, use only their final wording. Keep relative dates as spoken unless asked to calculate a date. ",
         "Save a completed memory request once and confirm it briefly after success. Use the last verified result for immediate follow-ups. ",
         "Continue through short acknowledgements. When interrupted with a new question, answer it directly. ",
@@ -124,7 +125,7 @@ fn access_error(name: &str, error: &anyhow::Error) -> Option<(&'static str, &'st
     {
         Some((
             "screen_context",
-            "Enable screen access in Hover's Desktop setup.",
+            "Screen reading is off. End the call, turn on Read the active window in Connections > Desktop access, save and call again.",
         ))
     } else if name == "run_desktop_task"
         && (message.starts_with("Bring the source page to the front")
@@ -1692,6 +1693,28 @@ mod tests {
             drop(dropped);
             assert!(!v.busy());
         }
+    }
+    #[tokio::test]
+    async fn gemini_screen_off_explains_how_to_recover_without_changing_access() {
+        let lab = AudioLab::new();
+        let (id, mut responses) = lab.connected();
+        let rt = &lab.runtime;
+        assert!(rt.edit().is_err());
+        lab.voice.schedule(rt.clone(), &id, &[
+            json!({"id":"look","name":"inspect_screen","args":{"question":"Can you view my screen?"}}),
+        ]).unwrap();
+        let data = timeout(Duration::from_secs(2), responses.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let response = &data["toolResponse"]["functionResponses"][0]["response"];
+        let error = response["error"].as_str().unwrap();
+        assert!(
+            error.contains("End the call") && error.contains("Read the active window"),
+            "{error}"
+        );
+        assert!(!rt.preferences().screen && !rt.preferences().pixels);
+        assert!(!rt.preferences().client_yolo);
     }
     #[tokio::test]
     async fn live_cancel_revokes_inflight_and_queued_ids_but_preserves_other_requests() {

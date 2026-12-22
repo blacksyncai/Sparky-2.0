@@ -2,6 +2,12 @@
 
 All notable changes to Hover are documented here.
 
+## [0.9.4] - 2026-12-22
+
+### Screen access
+- Safety setup now offers text sharing, optional image settings and a way to continue with screen reading off. Quick setup checks the saved choice before marking desktop access ready.
+- Hover recognizes requests like “Can you view my screen?” as read-only questions. A blocked voice request now explains how to end the call and change access. No call or request restarts automatically.
+
 ## [0.9.3] - 2026-12-22
 
 ### Voice connections

@@ -553,6 +553,20 @@ fn screen_question(goal: &str) -> bool {
     if displays::screen_question(goal) {
         return true;
     }
+    // Match standalone requests only. Leave instructions following a look
+    // (for example "and click Next") to the normal action checks.
+    if matches!(
+        crate::utterance::core(goal).to_ascii_lowercase().as_str(),
+        "view my screen"
+            | "look at my screen"
+            | "check my screen"
+            | "see my screen"
+            | "view the screen"
+            | "look at the screen"
+            | "see the screen"
+    ) {
+        return true;
+    }
     let q = goal.trim().to_lowercase();
     let asks = [
         "what ",
@@ -2932,7 +2946,7 @@ impl Run<'_> {
                 );
                 ensure!(
                     c.p.screen,
-                    "Enable screen access to answer a question about this window"
+                    "Enable screen access in Connections > Desktop access > Read the active window, then save and ask again."
                 );
                 engine.event("desktop", json!({"req_id":self.id,"mode":self.mode}));
                 self.log("routing", "Reading the active window", "", None, None, None)?;
@@ -3757,6 +3771,19 @@ mod asset_tests {
         assert_eq!(chat.turns[0]["request"], "entry 2");
         assert_eq!(chat.turns[3]["request"], "entry 5");
         assert!(plain_question("What is the result? Just give the number."));
+        for request in [
+            "Can you view my screen?",
+            "Hey Hover, could you look at my screen right now?",
+            "Look at my screen",
+            "Please check my screen.",
+            "Could you see my screen?",
+            "View my screen",
+        ] {
+            assert!(screen_question(request), "{request}");
+        }
+        assert!(!screen_question("Look at my screen and click Next"));
+        assert!(!screen_question("How do I share my screen?"));
+        assert!(!screen_question("Check my screen resolution settings"));
         assert!(screen_question("Can you summarize this page?"));
         assert!(screen_question("Does this page show a total?"));
         assert_eq!(

@@ -431,7 +431,10 @@ function speechInFeed(event) {
   const line = voiceLine(event)
   if (!line) return
   if (line.role === 'tool') {
-    if (line.access) renderAccess(line.text)
+    if (line.access) {
+      if (event.receipt === 'screen_context' && widgetView === 'compact') setWidgetView('expanded')
+      renderAccess(line.text)
+    }
     if (
       ['generate_image', 'run_desktop_task'].includes(event.name) &&
       ['studio', 'generated'].includes(event.receipt)
@@ -477,15 +480,17 @@ function permissionButtons(steps) {
     )
     .join('')
 }
+const enableScreen = '<button type="button" class="primary" data-action="enable-screen">Share text</button>'
 function renderAccess(errorText = '') {
   if (!state) return
   if (main) {
-    const access = desktopAccess(state.permissions)
-    const prompt = accessPrompt({ ...state, prefs: { screen: true } }, '', true)
+    const prompt = accessPrompt(state, '', true)
     $('#access-hint').textContent = prompt.hint
-    $('#access-steps').innerHTML = access.ready
-      ? `<span class="access-ready">${icon('check-circle')} Ready</span>`
-      : permissionButtons(prompt.steps) + (prompt.reveal ? revealButton : '')
+    $('#access-steps').innerHTML = prompt.enable
+      ? enableScreen
+      : desktopReady()
+        ? `<span class="access-ready">${icon('check-circle')} Ready</span>`
+        : permissionButtons(prompt.steps) + (prompt.reveal ? revealButton : '')
     return
   }
   if (!floating) return
@@ -502,10 +507,15 @@ function renderAccess(errorText = '') {
   }
   banner.hidden = !setup && (!prompt.label || widgetView !== 'expanded')
   if (banner.hidden) return
-  const hint = prompt.hint
-  const buttons = prompt.enable
-    ? '<button type="button" class="primary" data-action="enable-screen">Enable desktop</button>'
-    : permissionButtons(prompt.steps) + (prompt.reveal ? revealButton : '')
+  // The voice session holds a settings read lock. Ending it is separate
+  // from granting access and never replays a previous request.
+  const locked = prompt.enable && voice?.open
+  const hint = locked ? 'Screen reading is off. End the call to choose what to share.' : prompt.hint
+  const buttons = locked
+    ? '<button type="button" class="primary" data-action="end-for-setup">End call and set up</button>'
+    : prompt.enable
+      ? enableScreen + '<button type="button" class="soft" data-action="screen-options">Image settings</button>'
+      : permissionButtons(prompt.steps) + (prompt.reveal ? revealButton : '')
   banner.innerHTML = `<span>${safe(hint)}</span><div class="banner-actions">${buttons}${setup ? '<button type="button" class="soft" data-action="compose">Done</button>' : ''}</div>`
 }
 async function chooseMode(mode, setup = false) {
@@ -751,6 +761,7 @@ function renderStatus() {
   }
   if (main) {
     ui.callState(live)
+    $('#screen-call-hint').hidden = !live
     $('#setup').hidden = !!state.prefs.onboarded || !!live || status !== 'idle'
     $('#vessel').disabled = !!state.prefs.local_only || !!live || status !== 'idle'
     const duplex = state.prefs.voice === 'duplex'
@@ -770,8 +781,10 @@ function renderStatus() {
                   ? 'You can speak while Gemini replies.'
                   : modeHints[state.mode]
     $('#model-state').textContent = state.prefs.screen
-      ? (state.prefs.pixels ? 'Screen + images' : 'Screen labels') +
-        (state.prefs.incognito_shield !== false ? ' · Incognito off' : '')
+      ? (state.prefs.pixels
+          ? state.permissions.capture ? 'Screen + images' : 'Screen text · Capture off'
+          : 'Screen text') +
+        (state.prefs.incognito_shield !== false ? ' · Shield on' : '')
       : 'Screen off'
     $('.voice-screen-link span').textContent = $('#model-state').textContent
     for (const link of all('.screen-link')) link.classList.toggle('sharing', !!state.prefs.screen)
@@ -1481,6 +1494,7 @@ async function init() {
       }
       if (msg && (msg !== voiceText || !voice.open)) {
         voiceText = msg
+        if (permissionIssue) renderAccess()
         if (!voice.open && !['Voice off', 'Call ended'].includes(msg)) notify(msg, true)
         renderStatus()
       }
@@ -1638,7 +1652,8 @@ async function init() {
       protect(b, async () => {
         if (state.mode !== 'drive') await chooseMode('drive')
         await dismissIntro()
-        compose()
+        if (state.prefs.screen) compose()
+        else setWidgetView('setup')
       })
       return
     }
@@ -1697,9 +1712,20 @@ async function init() {
       else setWidgetView('expanded')
       return
     }
-    if (action === 'enable-screen' && e.isTrusted) {
+    if (action === 'end-for-setup' && floating && e.isTrusted) {
       protect(b, async () => {
-        await send('enable_screen', { screen: true })
+        await endVoice()
+        setWidgetView('setup')
+      })
+      return
+    }
+    if (action === 'screen-options' && floating && e.isTrusted) {
+      protect(b, () => showConsole('connections', 'permissions'))
+      return
+    }
+    if (action === 'enable-screen' && e.isTrusted && !(floating ? voice?.open : connected)) {
+      protect(b, async () => {
+        await send('enable_screen', { screen: true, pixels: false })
         await refresh()
         if (widgetView === 'setup' && desktopReady()) compose()
       })

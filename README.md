@@ -212,6 +212,20 @@ Hover requests capture protection for its own windows by default. Set `HOVER_ALL
 
 *These screenshots show the app running with sample data.*
 
+### Ask Gemini about your screen
+
+Hover reads the active window on demand. The voice service asks Hover’s execution model for an answer. Starting a call leaves screen access and your approval mode unchanged.
+
+1. Choose **Use Safety** on first launch. Choose **Share text** for window titles, control labels and readable text, or **Done** to keep screen access off.
+2. For visual details like chart colors, open **Image settings** or **Connections > Desktop access**. Turn on **Read the active window** and **Include window images**, then **Save settings**. On macOS, allow Screen Recording. Use an execution model that accepts images.
+3. Bring a window with sample content to the front. Ask **“What’s on my screen?”** Hover checks the front window for that request. It does not stream your desktop.
+
+<p align="center">
+  <img src="docs/img/screen-choice.png" width="472" alt="Safety setup offers Share text, Image settings and Done. Screen access starts off.">
+</p>
+
+If the call is already running, choose **End call and set up** when prompted. Save your choices, start a new call and ask again. Hover never retries the blocked question automatically. Private windows and protected content may still be withheld.
+
 ### Test your mic and hold to talk
 
 In **Connections > Voice**, pick a voice service, choose a microphone and click **Test mic**. Speak for a few seconds and look for **Sound detected**. The test stops after eight seconds. It runs locally before Direct input processing, without recording or calling a provider.

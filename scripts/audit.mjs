@@ -82,6 +82,7 @@ const fixtures = (opts = 'light') => {
       reflex: true,
       thumbnails: false,
       screen: false,
+      incognito_shield: true,
       pixels: false,
       onboarded: false,
       workspace: false,
@@ -275,6 +276,11 @@ const fixtures = (opts = 'light') => {
             lab.finish = resolve
           })
         return { ok: true, ms: 84 }
+      }
+      if (op === 'enable_screen') {
+        state.prefs.screen = data.screen
+        state.prefs.pixels = data.pixels
+        fire('settings', state)
       }
       if (op === 'dismiss_intro') {
         state.prefs.onboarded = true
@@ -684,6 +690,7 @@ const run = async (engine) => {
             await snap('voice-workspace-idle')
             await page.emulateMedia({ reducedMotion: 'no-preference' })
             await emit('voice_state', { active: true, id: 'voice-workspace' })
+            assert.equal(await page.locator('#screen-call-hint').evaluate(el => el.hidden), false)
             assert(await page.isVisible('.welcome .state'))
             const tool = { id: 'voice-workspace', callId: 'research-5', name: 'research_with_firecrawl' }
             const bands = (level) => Array.from({ length: 20 }, (_, i) => Math.round(255 * level * (1 - i / 23)))
@@ -748,6 +755,7 @@ const run = async (engine) => {
             assert.equal((await calls('voice_minimize')).length, 1)
             assert(await page.isVisible('#session[data-view="voice"]'))
             await emit('voice_state', { active: false, id: 'voice-workspace' })
+            assert.equal(await page.locator('#screen-call-hint').evaluate(el => el.hidden), true)
             await emit('chat_changed', { active: 1, chats: [] })
             await page.keyboard.press('Escape')
             assert(await page.isVisible('#session[data-view="session"]'))
@@ -819,6 +827,10 @@ const run = async (engine) => {
           lab.state.prefs.display_name = 'Sample Person'
           lab.fire('settings', lab.state)
         })
+        assert(await page.isVisible('#setup [data-action=enable-screen]'))
+        assert(!/Ready/.test(await page.innerText('#access-steps')))
+        await page.evaluate(() => document.querySelector('#setup [data-action=enable-screen]').click())
+        assert.equal((await calls('enable_screen')).length, 0)
         await snap('welcome-minimum')
         assert(await page.locator('#session-name').evaluate((e) => e.scrollWidth <= e.clientWidth + 1))
         await page.evaluate(() => {
@@ -835,6 +847,11 @@ const run = async (engine) => {
           lab.state.permissions.accessibility = lab.state.permissions.monitor = false
           lab.fire('settings', lab.state)
         })
+        await click('#setup [data-action=enable-screen]')
+        assert.deepEqual((await calls('enable_screen')).at(-1).data, {screen: true, pixels: false})
+        assert.equal((await calls('mode')).length, 0)
+        assert.equal((await calls('run')).length, 0)
+        assert.equal((await calls('permission')).length, 0)
         await snap('setup-missing')
         assert.equal(await page.locator('#setup [data-perm]').count(), 2)
         await click('#setup [data-perm=accessibility]')
@@ -1021,6 +1038,13 @@ const run = async (engine) => {
             assert.equal((await calls('voice_open')).length, opens)
           }
           if (p === 'permissions') {
+            assert(await page.isChecked('#screen'))
+            assert(await page.isChecked('#incognito_shield'))
+            assert(!await page.isChecked('#pixels'))
+            assert(!await page.isChecked('#thumbnails'))
+            await page.locator('#settings-permissions .group').first().screenshot({
+              path: join(out, name + '-desktop-access.png'), animations: 'disabled',
+            })
             for (const [canReveal, monitor, visible] of [[true, false, true], [false, false, false], [true, true, false]]) {
               await page.evaluate(([canReveal, monitor]) => {
                 lab.state.can_reveal = canReveal
@@ -1671,6 +1695,13 @@ const run = async (engine) => {
         await page.evaluate(() => document.querySelector('[data-action=start-yolo]').click())
         assert.equal((await calls('mode')).length, 0)
         await action('keep-drive')
+        await size(472, 204)
+        await snap('widget-screen-choice')
+        await page.waitForSelector('#widget-banner [data-action=enable-screen]')
+        assert.equal((await calls('enable_screen')).length, 0)
+        assert.equal((await calls('permission')).length, 0)
+        assert.equal((await calls('run')).length, 0)
+        await click('#widget-banner [data-action=compose]')
         await bar()
         assert.equal((await calls('dismiss_intro')).length, 1)
         assert.equal(await page.innerText('.quick-mode'), 'Safety')
@@ -2201,6 +2232,7 @@ const run = async (engine) => {
         // a silent synthetic source and inject transport events, never a live mic.
         await page.evaluate(() => {
           lab.state.prefs.voice = 'gemini'
+          lab.state.prefs.screen = false
           lab.fire('settings', lab.state)
           Object.defineProperty(navigator, 'mediaDevices', {
             configurable: true,
@@ -2352,6 +2384,27 @@ const run = async (engine) => {
         ])
         assert(await page.isHidden('[data-action=stop]'))
         checks.push(name + ' voice streaming, interruption, stale sessions, receipts and capture release')
+
+        const runsBeforeAccess = (await calls('run')).length
+        await emit('voice_toggle', {})
+        await page.waitForFunction(() => lab.calls.filter(c => c.op === 'voice_open').length === 2)
+        const inspectId = (await calls('voice_open')).at(-1).data.id
+        await pill()
+        await emit('voice', { id: inspectId, type: 'tool', name: 'inspect_screen', ok: false, receipt: 'screen_context' })
+        await size(472, 368)
+        await page.waitForSelector('[data-action=end-for-setup]')
+        assert.equal(await page.locator('[data-action=enable-screen]').count(), 0)
+        assert.equal((await calls('voice_close')).length, 1)
+        await snap('widget-screen-off-call')
+        await action('end-for-setup')
+        await size(472, 204)
+        await page.waitForSelector('#widget-banner [data-action=enable-screen]')
+        assert.equal((await calls('enable_screen')).length, 0)
+        assert.equal((await calls('run')).length, runsBeforeAccess)
+        await action('compose')
+        await bar()
+        assert.equal((await calls('voice_close')).length, 2)
+        checks.push(name + ' screen setup ends the call without granting access or replaying the task')
         await page.evaluate(() => {
           lab.state.prefs.voice = 'fish_realtime'
           lab.state.prefs.start_muted = true
@@ -2359,7 +2412,7 @@ const run = async (engine) => {
           lab.pauseSwitch = true
         })
         await emit('voice_toggle', {})
-        await page.waitForFunction(() => lab.calls.filter((c) => c.op === 'voice_open').length === 2)
+        await page.waitForFunction(() => lab.calls.filter((c) => c.op === 'voice_open').length === 3)
         const id = (await calls('voice_open')).at(-1).data.id
         await emit('fish_voice_restart', { id, voice: 'b'.repeat(32), reqId: 'switch' })
         await page.waitForFunction(() => !!lab.finishSwitch)
@@ -2367,7 +2420,7 @@ const run = async (engine) => {
         await page.evaluate(() => lab.finishSwitch())
         await page.waitForFunction(() => lab.calls.some((c) => c.op === 'ack' && c.data.reqId === 'switch'))
         assert.equal((await calls('ack')).at(-1).data.acked, false)
-        assert.equal((await calls('voice_open')).length, 2)
+        assert.equal((await calls('voice_open')).length, 3)
         checks.push(name + ' stop during a Fish voice change prevents reopening the mic')
       } else if (surface === 'confirm') {
         assert(await page.locator('[data-action=cancel]').evaluate((el) => el === document.activeElement))
@@ -2510,6 +2563,8 @@ const run = async (engine) => {
         const { page, snapWayland } = await mount('widget', 472, 130)
         try {
           await page.locator('[data-action="keep-drive"]').click()
+          await page.setViewportSize({ width: 472, height: 204 })
+          await page.locator('#widget-banner [data-action=compose]').click()
           await page.setViewportSize({ width: 424, height: 52 })
           await page.waitForSelector('.instrument.bar:not(.first-use)')
           await page.locator('[data-action="controls"]').click()

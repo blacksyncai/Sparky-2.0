@@ -36,7 +36,7 @@ test('A granted but disconnected listener never shows Ready or asks for another 
 
 test('Voice and recording errors stay separate from desktop setup', () => {
   const s = state({}, false)
-  assert.equal(accessPrompt(s, 'Enable screen access').label, 'Enable desktop')
+  assert.equal(accessPrompt(s, 'Enable screen access').label, 'Screen off')
   assert.equal(accessPrompt(s, 'Microphone unavailable').label, 'Check Microphone')
   assert.equal(accessPrompt(s, 'Allow Screen Recording').label, 'Check Screen Recording')
   assert.equal(accessPrompt(s, 'The model timed out').label, '')

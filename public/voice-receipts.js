@@ -27,7 +27,7 @@ const names = {
 const accessMessages = {
   accessibility: 'Check Accessibility in Desktop setup.',
   input_monitoring: 'Check Input Monitoring in Desktop setup.',
-  screen_context: 'Enable screen access in Desktop setup.',
+  screen_context: 'Screen access is off. End the call, enable Read the active window in Connections > Desktop access, save and call again.',
   screen_recording: 'Check Screen Recording in Desktop setup.',
   browser_source: 'Bring the original browser window to the front and try again.',
   desktop_busy: 'The previous task is still closing.',

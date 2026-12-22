@@ -1270,6 +1270,65 @@ async fn a_voice_tool_cannot_approve_its_own_card_and_stop_invalidates_it() {
 }
 
 #[tokio::test]
+async fn screen_questions_only_send_opted_in_window_content() {
+    use axum::{Json, Router};
+    use reflexdesk::{bridge::client_tool, settings::Vessel};
+    use serde_json::{json, Value};
+
+    // Exercise real HTTP encoding with a synthetic window and a loopback model.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let (tx, mut requests) = tokio::sync::mpsc::unbounded_channel();
+    let app = Router::new().fallback(move |Json(body): Json<Value>| async move {
+        tx.send(body).unwrap();
+        Json(json!({"choices":[{"message":{"content":"Weekly notes"}}]}))
+    });
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let lab = Lab::new(TestWindow::default(), 0, false);
+    let question = "Can you view my screen?";
+    let configure = |screen, pixels| {
+        let mut prefs = lab.rt.prefs.write().unwrap();
+        prefs.vessel = Vessel::Local;
+        prefs.local_url = url.clone();
+        prefs.reflex = false;
+        prefs.screen = screen;
+        prefs.pixels = pixels;
+    };
+    configure(false, false);
+    let error = lab
+        .rt
+        .run("off".into(), question.into(), Origin::Local)
+        .await
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("Read the active window"),
+        "{error}"
+    );
+    assert!(requests.try_recv().is_err());
+
+    configure(true, false);
+    let text = lab
+        .rt
+        .run("text".into(), question.into(), Origin::Local)
+        .await
+        .unwrap();
+    assert_eq!(text["answer"], "Weekly notes");
+    let body = requests.try_recv().unwrap().to_string();
+    assert!(body.contains("Refresh Metrics") && !body.contains("image_url"));
+
+    configure(true, true);
+    let spoken = client_tool(&lab.rt, "inspect_screen", json!({"question": question}))
+        .await
+        .unwrap();
+    assert_eq!(spoken["answer"], "Weekly notes");
+    let body = requests.try_recv().unwrap().to_string();
+    assert!(body.contains("Refresh Metrics") && body.contains("data:image/jpeg;base64,"));
+    assert!(requests.try_recv().is_err());
+    assert_eq!(lab.d.writes.load(SeqCst), 0);
+    server.abort();
+}
+
+#[tokio::test]
 async fn voice_tools_apply_screen_memory_and_public_source_constraints() {
     use reflexdesk::bridge::client_tool;
     use serde_json::json;
