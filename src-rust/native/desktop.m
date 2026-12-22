@@ -1769,7 +1769,7 @@ bool rd_focus(int pid, unsigned int wid) {
 }
 static bool systemPlane(NSDictionary *info, CGPoint point) {
     int layer = [info[(id)kCGWindowLayer] intValue];
-    if (layer != 20 && layer != 21 && layer != 24)
+    if (layer != 20 && layer != 21 && layer != 23 && layer != 24)
         return false;
     CGDirectDisplayID display = 0;
     uint32_t count = 0;

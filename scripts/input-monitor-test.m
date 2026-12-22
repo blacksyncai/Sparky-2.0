@@ -119,6 +119,14 @@ int main(void) {
         assert(!requiresSystemHitTest(20, display, display, @"other", path));
         assert(!requiresSystemHitTest(21, display, display, dock, path));
         assert(!requiresSystemHitTest(20, CGRectZero, CGRectZero, dock, path));
+        NSString *nc = @"com.apple.notificationcenterui";
+        NSString *ncPath = @"/System/Library/CoreServices/NotificationCenter.app";
+        assert(requiresSystemHitTest(21, display, display, nc, ncPath));
+        assert(requiresSystemHitTest(23, display, display, nc, ncPath));
+        assert(!requiresSystemHitTest(23, CGRectInset(display, 1, 0), display, nc, ncPath));
+        assert(!requiresSystemHitTest(23, display, display, nc, @"/tmp/NotificationCenter.app"));
+        assert(!requiresSystemHitTest(23, display, display, @"other", ncPath));
+        assert(!requiresSystemHitTest(22, display, display, nc, ncPath));
         rd_listen(pauseTask);
         assert(!created && !rd_drive_ready() && !(rd_permissions() & 22));
         inputGranted = failCreate = true;
