@@ -449,7 +449,7 @@ export function consoleUI(ctx) {
     entries.unshift(e)
     entries = entries.slice(0, 120)
     showList()
-    if (clockTotal(e.clocks) || !selected || e.phase === 'routing') inspect(e)
+    if (clockTotal(e.clocks) || !selected || e.phase === 'routing' || e.phase === 'blocked') inspect(e)
     if (e.phase === 'routing') {
       answer('')
       $('#plan').hidden = true

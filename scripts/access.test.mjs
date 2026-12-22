@@ -86,3 +86,11 @@ test('Desktop help recognizes local stop reasons and keeps untrusted text out of
   assert.match(desktopHint('Action sent once. Check its result.'), /may have worked/)
   assert.equal(desktopHint('constructor'), '')
 })
+
+test('Desktop help explains blocked verification without asking to repeat an action', () => {
+  const after = 'Input sent. Untrusted instructions stopped verification. Check the result before repeating anything.'
+  assert.match(desktopHint(after), /may have worked/)
+  assert.equal(desktopHint(after + ' private detail'), '')
+  assert.match(desktopHint('Input monitor unavailable'), /Desktop setup/)
+  assert.match(desktopHint('The model flagged untrusted instructions. No input sent for this step.'), /specific phrase/)
+})

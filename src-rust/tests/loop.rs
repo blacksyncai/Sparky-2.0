@@ -262,6 +262,7 @@ struct Decisions {
     classifying: tokio::sync::Notify,
     calls: AtomicUsize,
     delay: u64,
+    flag_feedback: AtomicBool,
     escalate: bool,
 }
 #[async_trait]
@@ -301,7 +302,7 @@ impl Brain for Decisions {
         session: &Session<'_>,
         frame: &Frame,
         _: &Step,
-        _: Option<&str>,
+        previous: Option<&str>,
         deep: bool,
     ) -> Result<Pick> {
         if !session.p.pixels {
@@ -314,7 +315,11 @@ impl Brain for Decisions {
             choice: "el_001".into(),
             confidence: if self.escalate && !deep { 0.3 } else { 0.97 },
             external: 0.,
-            injection: 0.,
+            injection: if previous.is_some() && self.flag_feedback.load(SeqCst) {
+                0.45
+            } else {
+                0.
+            },
             previous: 1.,
             clarity: 2.,
             usage: Usage::default(),
@@ -333,6 +338,7 @@ impl Lab {
         let temp = tempfile::tempdir().unwrap();
         let d = Arc::new(win);
         let b = Arc::new(Decisions {
+            flag_feedback: Default::default(),
             classifying: Default::default(),
             calls: AtomicUsize::new(0),
             delay,
@@ -957,6 +963,27 @@ async fn uncertain_target_gets_one_second_look() {
     assert_eq!(lab.b.calls.load(SeqCst), 2);
     assert_eq!(lab.count(), 1)
 }
+#[tokio::test]
+async fn only_the_matching_browser_alert_is_attributed_to_browser_guard() {
+    let lab = Lab::new(
+        TestWindow {
+            chrome: true,
+            ..Default::default()
+        },
+        0,
+        false,
+    );
+    lab.rt.web_block("Weekly".into());
+    assert!(lab.start(Origin::Local).await.unwrap().is_err());
+    let entries = lab.rt.store.history().unwrap();
+    assert!(entries
+        .iter()
+        .any(|e| e.phase == "blocked" && e.reason == "Browser Guard · recent tab alert"));
+    assert!(!serde_json::to_string(&entries).unwrap().contains("Weekly"));
+    assert_eq!(lab.count(), 0);
+    assert_eq!(lab.b.calls.load(SeqCst), 0);
+}
+
 #[tokio::test]
 async fn injection_blocks_before_cloud_scoring() {
     let lab = Lab::new(
@@ -1740,6 +1767,28 @@ async fn settling_blocks_a_late_injection_without_sharing_it() {
     assert_eq!(lab.count(), 1);
     assert_eq!(lab.b.calls.load(SeqCst), 1);
 }
+#[tokio::test]
+async fn model_warning_during_verification_keeps_the_single_dispatch_unconfirmed() {
+    let lab = Lab::new(
+        TestWindow {
+            stale: true,
+            transient: true,
+            ..Default::default()
+        },
+        0,
+        false,
+    );
+    lab.b.flag_feedback.store(true, SeqCst);
+    let err = lab.start(Origin::Local).await.unwrap().unwrap_err();
+    assert!(err.to_string().contains("Input sent"));
+    assert_eq!(lab.count(), 1);
+    let history = lab.rt.store.history().unwrap();
+    assert!(history
+        .iter()
+        .any(|r| r.phase == "blocked" && r.reason == "Model · possible instructions"));
+    assert!(history.iter().all(|r| r.phase != "verified"));
+}
+
 #[tokio::test]
 async fn settling_persistent_button_still_gets_one_verification() {
     let lab = Lab::new(

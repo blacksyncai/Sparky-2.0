@@ -107,6 +107,8 @@ To move the expanded panel, drag a blank spot in its header or background. Drag 
 
 To click or type in other apps on macOS, open **Desktop setup** from the mode menu. Enable **Accessibility** and **Input Monitoring**. Enable Screen Recording for screenshots or Microphone for voice.
 
+**Desktop control stopped after approval?** An approval card covers one action. Both Safety and YOLO need a working input monitor so you can interrupt Hover. If Desktop setup stays on **Reconnecting input**, fully quit and reopen the same copy of Hover. To isolate a voice issue, try typing **Scroll down** with a regular, scrollable page in front and check Activity.
+
 > **Running from source?** Grant the permissions to the terminal that launched Hover. A [bundled app](#build-and-package) gets its own permissions.
 
 <details>
@@ -188,6 +190,15 @@ To approve by keyboard, start with **Cancel** focused. Press Tab (Option+Tab on 
 <p align="center">
   <img src="docs/img/approval-card.png" width="420" alt="Sample transfer review showing the amount, reason, Cancel button and Approve once button.">
 </p>
+
+**If Hover flags untrusted instructions**, look at the blocked step in Activity. A local match shows where it was found and the kind of instruction, without quoting the screen. A model warning does not identify an exact phrase. Browser Guard can flag a matching tab for 90 seconds. If you see **Input sent. Verification blocked**, check the result before trying again. A tab may already have closed. Keep the safety checks on.
+
+<details>
+<summary>See a blocked verification in Activity</summary>
+
+![Hover shows that input was sent and flags a possible system or developer instruction in a control label or its context.](docs/img/blocked-after-input.png)
+
+</details>
 
 **Incognito shield is on by default.** Hover skips detected private browser windows before reading page content or taking a screenshot (`V19`). Find the switch under **Connections > Desktop access**. Password managers and password fields stay blocked even if you turn it off.
 

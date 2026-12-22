@@ -124,6 +124,9 @@ pub struct Frame {
     /// Set by the runtime only on an observed, same-window transition.
     #[serde(skip)]
     pub previous_click_removed: bool,
+    /// Local provenance for a recent matching Browser Guard alert.
+    #[serde(skip)]
+    pub browser_alert: bool,
 }
 impl Frame {
     pub fn index(&mut self) -> Result<()> {

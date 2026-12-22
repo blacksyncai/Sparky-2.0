@@ -162,12 +162,18 @@ const STOP_REASONS: &[StopReason] = &[
     ),
     (
         "desktop_untrusted",
-        "Hover stopped because it detected untrusted instructions on screen.",
-        &[
-            "Untrusted screen instructions detected. No input sent.",
-            "Untrusted instruction after action",
-            "Stopped before sending the untrusted screen to a model",
-        ],
+        "Hover blocked this step. Check the blocked entry in Activity for the source and type of instruction.",
+        &[crate::guard::SCREEN_BLOCK],
+    ),
+    (
+        "desktop_model_untrusted",
+        "The model flagged possible instructions on screen. Hover stopped before sending this step.",
+        &[crate::guard::MODEL_BLOCK],
+    ),
+    (
+        "desktop_untrusted_after",
+        "Input was sent. Untrusted instructions stopped verification. Do not repeat the action. Ask the caller to check the result and Activity.",
+        &[crate::guard::FEEDBACK_BLOCK],
     ),
     (
         "desktop_mode",
@@ -217,8 +223,7 @@ fn access_error(name: &str, error: &anyhow::Error) -> Option<(&'static str, &'st
                 "desktop_changed",
                 "The target changed before input. Wait for the window to settle.",
             )),
-            "Untrusted instructions detected"
-            | "I stopped before sharing an untrusted screen or taking another action." => Some((
+            "Untrusted instructions detected" => Some((
                 "desktop_untrusted",
                 "Hover stopped because it detected untrusted instructions on screen.",
             )),
@@ -251,6 +256,16 @@ fn access_error(name: &str, error: &anyhow::Error) -> Option<(&'static str, &'st
                 "Hover reached its step limit. Some steps may have completed. Check the screen.",
             ));
         }
+    }
+    if matches!(message.as_str(),
+        "Desktop control is reconnecting. Restart Hover if the input monitor stays offline."
+        | "Input monitor unavailable"
+        | "The input monitor that pauses Hover when you move the mouse or type is not running. Restart Hover."
+    ) {
+        return Some((
+            "monitor_offline",
+            "The input monitor is offline. Check Desktop setup and restart Hover if it stays offline. Check the screen before repeating an action.",
+        ));
     }
     if message.starts_with("Allow Accessibility for Hover")
         || message.starts_with("Open Desktop setup to allow Accessibility")
@@ -1363,6 +1378,24 @@ mod tests {
         assert_eq!(receipt("run_desktop_task", &Err(private)), "stopped");
         let unsupported = anyhow::anyhow!("Screen capture unavailable");
         assert!(access_error("save_memory", &unsupported).is_none());
+    }
+
+    #[test]
+    fn desktop_grant_with_a_stopped_listener_has_specific_voice_help() {
+        let perms = crate::model::Permissions {
+            accessibility: true,
+            monitor_allowed: true,
+            ..Default::default()
+        };
+        let message = perms.control_issue_on(&crate::platform::Capabilities::everything());
+        for text in [message, "Input monitor unavailable"] {
+            let error = anyhow::anyhow!(text);
+            let reply = tool_error("run_desktop_task", &error);
+            assert_eq!(receipt("run_desktop_task", &Err(error)), "monitor_offline");
+            assert!(reply["error"].as_str().unwrap().contains("Desktop setup"));
+            let raw = anyhow::anyhow!("{text} Private fixture");
+            assert_eq!(receipt("run_desktop_task", &Err(raw)), "stopped");
+        }
     }
 
     #[test]

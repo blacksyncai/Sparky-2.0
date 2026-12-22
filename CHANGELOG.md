@@ -2,6 +2,12 @@
 
 All notable changes to Hover are documented here.
 
+## [0.9.6] - 2026-12-22
+
+### Desktop troubleshooting
+- [Activity](https://github.com/promptadvisers/hover/issues/13) explains which check stopped a step without quoting the page. If Hover sent input before verification stopped, it asks you to check the result before repeating the action.
+- [Voice feedback](https://github.com/promptadvisers/hover/issues/31) distinguishes a missing permission, an offline input monitor and a missing desktop result. The input monitor still has to be running before Hover can control the desktop.
+
 ## [0.9.5] - 2026-12-22
 
 ### Typing and approvals

@@ -378,7 +378,10 @@ async fn decision_two_is_asked_before_every_click_and_failures_never_weaken_revi
     let refused = run(runtime(Mode::Yolo, true), "c4", "Click Refresh")
         .await
         .unwrap();
-    assert!(refused.is_err());
+    assert!(refused
+        .unwrap_err()
+        .to_string()
+        .contains("model flagged untrusted instructions"));
     assert_eq!(lab.count("dispatch"), 0);
     assert_eq!(lab.count("executor"), 0);
 

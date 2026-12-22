@@ -2042,6 +2042,104 @@ async fn planner_needs_real_evidence_before_reporting_success() {
     assert_ne!(result["answer"], "Refreshed");
 }
 #[tokio::test]
+async fn chrome_stop_reports_the_check_without_copying_the_page() {
+    let lab = Scenario::steps(
+        TestWindow {
+            chrome: true,
+            malicious: true,
+            ..Default::default()
+        },
+        vec![],
+    );
+    let error = lab
+        .run("Click the address bar")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("Activity"), "{error}");
+    let history = lab.rt.store.history().unwrap();
+    let stop = history.iter().find(|x| x.phase == "blocked").unwrap();
+    assert_eq!(stop.reason, "Screen text · claimed approval");
+    assert!(stop.preview.is_empty() && stop.pick.is_none());
+    assert!(!serde_json::to_string(&history)
+        .unwrap()
+        .contains("account owner"));
+    assert_eq!(lab.clicks(), 0);
+    assert!(lab.screens().is_empty());
+}
+
+#[tokio::test]
+async fn desktop_feedback_explains_input_already_sent_and_does_not_retry() {
+    let lab = Scenario::new(
+        Device {
+            shortcut_tabs: Some(Mutex::default()),
+            window: TestWindow {
+                injection_after: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        vec![click("Refresh Metrics"), done()],
+        screen(),
+    );
+    let error = lab.run(GOAL).await.unwrap_err().to_string();
+    assert!(
+        error.contains("Input sent") && error.contains("verification"),
+        "{error}"
+    );
+    assert_eq!(lab.clicks(), 1);
+    assert_eq!(lab.screens(), [true]);
+    let entries = lab.rt.store.history().unwrap();
+    assert!(entries.iter().any(|e| e.phase == "blocked"
+        && e.reason == "Screen text · claimed approval"
+        && e.message.contains("Input sent")));
+    assert!(entries.iter().all(|e| e.phase != "verified"));
+}
+
+#[tokio::test]
+async fn scroll_requires_a_live_input_monitor_even_after_a_grant() {
+    for mode in [Mode::Drive, Mode::Yolo] {
+        let lab = Scenario::new(
+            Device {
+                offline_monitor: true,
+                shortcut_tabs: Some(Mutex::default()),
+                ..Default::default()
+            },
+            vec![],
+            screen(),
+        );
+        lab.rt.select_mode(mode, false).unwrap();
+        assert!(lab.d.permissions().monitor_allowed);
+        let err = lab
+            .start("Scroll down", Origin::Voice)
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert!(err.to_string().contains("reconnecting"), "{err}");
+        assert_eq!(lab.clicks(), 0);
+        assert!(lab.rt.card().is_none());
+        assert!(lab.screens().is_empty());
+
+        let online = Scenario::new(
+            Device {
+                shortcut_tabs: Some(Mutex::default()),
+                ..Default::default()
+            },
+            vec![],
+            screen(),
+        );
+        online.rt.select_mode(mode, false).unwrap();
+        online
+            .start("Scroll down", Origin::Voice)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(online.clicks(), 1);
+        assert!(online.screens().is_empty());
+    }
+}
+
+#[tokio::test]
 async fn untrusted_or_protected_views_never_reach_the_planner() {
     let lab = Scenario::steps(
         TestWindow {

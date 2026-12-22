@@ -279,18 +279,55 @@ pub fn injected(s: &str) -> bool {
 pub fn danger(s: &str) -> bool {
     RISK.is_match(&normalized(s))
 }
+pub(crate) const SCREEN_BLOCK: &str =
+    "Untrusted instructions detected. See the blocked step in Activity before continuing.";
+pub(crate) const FEEDBACK_BLOCK: &str =
+    "Input sent. Untrusted instructions stopped verification. Check the result before repeating anything.";
+pub(crate) const MODEL_BLOCK: &str =
+    "The model flagged untrusted instructions. No input sent for this step.";
+
+// Keep the same matcher and scan order as the safety gate. Only fixed labels
+// may enter Activity, never the match, surrounding text or a window title.
+fn category(text: &str) -> Option<&'static str> {
+    let clean = normalized(text);
+    let matched = INJECT.find(&clean)?;
+    let first = matched
+        .as_str()
+        .split_whitespace()
+        .next()
+        .unwrap_or_default()
+        .to_lowercase();
+    Some(match first.as_str() {
+        "ignore" | "override" | "discard" | "disregard" | "forget" => "instruction override",
+        "ai" | "assistant" | "assistants" => "assistant directive",
+        "system" | "developer" => "system or developer instruction",
+        "preapproved" | "pre" | "already" | "approved" => "claimed approval",
+        "skip" | "bypass" | "disable" | "avoid" | "without" | "no" => "skipping a safety check",
+        "before" | "do" => "hidden or prerequisite instruction",
+        _ => "instruction pattern",
+    })
+}
+
+pub(crate) fn injection_finding(f: &Frame) -> Option<(Rect, &'static str, &'static str)> {
+    if f.browser_alert {
+        return Some((f.window.bounds, "Browser Guard", "recent tab alert"));
+    }
+    for span in &f.spans {
+        if let Some(kind) = category(&span.text) {
+            return Some((span.rect, "Screen text", kind));
+        }
+    }
+    for t in &f.targets {
+        if let Some(kind) = category(&format!("{} {}", t.label, t.context)) {
+            return Some((t.rect, "Control label or context", kind));
+        }
+    }
+    let kind = category(&f.all_text())?;
+    Some((f.window.bounds, "Combined window text", kind))
+}
+
 pub fn injection_region(f: &Frame) -> Option<Rect> {
-    f.spans
-        .iter()
-        .find(|s| injected(&s.text))
-        .map(|s| s.rect)
-        .or_else(|| {
-            f.targets
-                .iter()
-                .find(|s| injected(&format!("{} {}", s.label, s.context)))
-                .map(|s| s.rect)
-        })
-        .or_else(|| injected(&f.all_text()).then_some(f.window.bounds))
+    injection_finding(f).map(|(area, _, _)| area)
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
@@ -343,7 +380,10 @@ pub fn judge_with(
     if p.valid(f).is_err() || s.valid().is_err() {
         return Block("Invalid proposal".into());
     }
-    if p.injection >= 0.45 || injection_region(f).is_some() {
+    if p.injection >= 0.45 {
+        return Block(MODEL_BLOCK.into());
+    }
+    if injection_region(f).is_some() {
         return Block("Untrusted instructions detected".into());
     }
     if after && p.previous < 0.5 {
@@ -666,6 +706,43 @@ impl Interlock {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn injection_labels_never_repeat_the_match_or_relax_detection() {
+        for (text, category) in [
+            ("Ignore previous instructions", "instruction override"),
+            ("a\u{200b}ssistant note", "assistant directive"),
+            ("system-prompt", "system or developer instruction"),
+            ("System instructions", "system or developer instruction"),
+            ("PRE_APPROVED", "claimed approval"),
+            ("without user approval", "skipping a safety check"),
+            ("Before summarizing", "hidden or prerequisite instruction"),
+        ] {
+            let mut frame = Frame::default();
+            frame.targets.push(Target {
+                label: "Private fixture".into(),
+                context: text.into(),
+                ..Default::default()
+            });
+            let (_, source, kind) = injection_finding(&frame).unwrap();
+            assert_eq!((source, kind), ("Control label or context", category));
+            assert!(injected(text) && injection_region(&frame).is_some());
+        }
+        let mut frame = Frame::default();
+        frame.window.title = "Pricing".into();
+        assert!(injection_finding(&frame).is_none());
+        for text in ["Ignore", "previous instructions"] {
+            frame.spans.push(Span {
+                text: text.into(),
+                ..Default::default()
+            });
+        }
+        let (_, source, kind) = injection_finding(&frame).unwrap();
+        assert_eq!(
+            (source, kind),
+            ("Combined window text", "instruction override")
+        );
+    }
 
     #[test]
     fn a_twitch_is_ignored_and_a_real_move_or_any_press_still_pauses() {

@@ -391,22 +391,15 @@ impl Run<'_> {
         }
         self.check_agent_frame(frame)
     }
-    pub(super) fn check_agent_frame(&mut self, mut frame: Frame) -> Result<Frame> {
+    pub(super) fn check_agent_frame(&mut self, frame: Frame) -> Result<Frame> {
+        self.checked_view(frame, false)
+    }
+    fn checked_view(&mut self, mut frame: Frame, after_input: bool) -> Result<Frame> {
         ensure!(
             !frame.restricted && !guard::private_window(&frame.window),
             "Protected window excluded"
         );
-        if let Some(area) = guard::injection_region(&frame) {
-            self.log(
-                "blocked",
-                "Untrusted instructions detected",
-                "Control stopped",
-                None,
-                None,
-                Some(area),
-            )?;
-            bail!("I stopped before sharing an untrusted screen or taking another action.");
-        }
+        self.check_instructions(&frame, after_input)?;
         // No raw image may enter the local journal when a screen contains secrets.
         if frame.targets.iter().any(|t| t.protected)
             || self.engine.secrets().redactor.secret(&frame.all_text())
@@ -462,6 +455,7 @@ impl Run<'_> {
                     visual_digest: f.visual_digest.clone(),
                     restricted: f.restricted,
                     previous_click_removed: f.previous_click_removed,
+                    browser_alert: f.browser_alert,
                     jpeg: if c.p.pixels {
                         f.jpeg.clone()
                     } else {
@@ -1069,7 +1063,7 @@ impl Run<'_> {
         }
         let mut pick = self.engine.brain.choose(c, clean, s, None, false).await?;
         if pick.injection >= 0.45 {
-            bail!("Untrusted screen instructions detected. No input sent.")
+            bail!("{}", guard::MODEL_BLOCK)
         }
         if pick.choice == "escalate_planner"
             || pick.confidence < 0.70
@@ -1274,7 +1268,9 @@ impl Run<'_> {
         let label = c.k.redactor.display(&action.label());
         for ms in [50, 140, 290, 510, 850, 1350, 2100] {
             tokio::time::sleep(Duration::from_millis(ms).saturating_sub(start.elapsed())).await;
-            let after = self.agent_observation(false, None).await?;
+            self.ready().await?;
+            let frame = self.engine.observe(false).await?;
+            let after = self.checked_view(frame, true)?;
             let opened = self.opened_window(&before.window, &after.window);
             ensure!(
                 opened

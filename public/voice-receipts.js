@@ -26,6 +26,7 @@ const names = {
 
 const accessMessages = {
   accessibility: 'Check Accessibility in Desktop setup.',
+  monitor_offline: 'Input monitor offline. Check Desktop setup and restart Hover if it stays offline.',
   input_monitoring: 'Check Input Monitoring in Desktop setup.',
   screen_context: 'Screen access is off. End the call, enable Read the active window in Connections > Desktop access, save and call again.',
   screen_recording: 'Check Screen Recording in Desktop setup.',
@@ -53,7 +54,9 @@ const stopMessages = {
   desktop_window: 'Open or select an app window first.',
   desktop_unverified: 'Input sent once. Check the screen before repeating it.',
   desktop_private: 'Private and protected windows are off limits.',
-  desktop_untrusted: 'Stopped. The screen contains untrusted instructions.',
+  desktop_untrusted: 'Check the blocked step in Activity for the instruction source and type.',
+  desktop_model_untrusted: 'The model flagged possible instructions. Hover blocked this step.',
+  desktop_untrusted_after: 'Input sent. Untrusted instructions stopped verification. Check the result before retrying.',
   desktop_mode: 'Choose a desktop mode first.',
   desktop_covered: 'Something may cover that control. Move floating windows away and try again.',
   desktop_changed: 'The target changed. Wait for the window to settle and try again.',

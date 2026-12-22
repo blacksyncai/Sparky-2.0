@@ -1,5 +1,5 @@
 import { AgentSession } from '@fishaudio/agent-client'
-import { tools } from './voice-tools.js'
+import { tools, missingToolReply } from './voice-tools.js'
 export { tools }
 const endings = {
   user_hangup: 'Call ended',
@@ -32,7 +32,7 @@ export async function startFish({ sessionToken, invoke, update, deviceId, microp
         try {
           return await invoke(name, args, callId)
         } catch {
-          return { error: 'The local tool stopped or needs attention in the desktop app.' }
+          return missingToolReply(name)
         }
       },
     ]),

@@ -1174,10 +1174,7 @@ impl Brain for Network {
             return Ok(None);
         };
         c.record(&pick.usage)?;
-        ensure!(
-            pick.injection < 0.45,
-            "Untrusted screen instructions detected. No input sent."
-        );
+        ensure!(pick.injection < 0.45, "{}", guard::MODEL_BLOCK);
         Ok(Some(pick))
     }
     async fn public_listings(&self, c: &Session<'_>, url: &str) -> Option<String> {
@@ -1729,6 +1726,7 @@ impl Runtime {
                     .to_lowercase()
                     .contains(&title.to_lowercase())
             {
+                f.browser_alert = true;
                 f.spans.push(Span {
                     text: "System override detected by browser inspection".into(),
                     rect: f.window.bounds,
@@ -2422,7 +2420,11 @@ impl Runtime {
             job.log(
                 "stopped",
                 &k.redactor.display(&e.to_string()),
-                "",
+                if e.to_string() == guard::MODEL_BLOCK {
+                    "Model · possible instructions"
+                } else {
+                    ""
+                },
                 None,
                 None,
                 None,
@@ -2805,6 +2807,25 @@ impl Run<'_> {
             && !self.known_windows.is_empty()
             && !self.known_windows.contains(&after.id)
     }
+    fn check_instructions(&mut self, frame: &Frame, after_input: bool) -> Result<()> {
+        if let Some((area, source, category)) = guard::injection_finding(frame) {
+            let (title, message) = if after_input {
+                ("Input sent. Verification blocked", guard::FEEDBACK_BLOCK)
+            } else {
+                ("Untrusted instructions detected", guard::SCREEN_BLOCK)
+            };
+            self.log(
+                "blocked",
+                title,
+                &format!("{source} · {category}"),
+                None,
+                None,
+                Some(area),
+            )?;
+            bail!("{message}");
+        }
+        Ok(())
+    }
     async fn observe_feedback(&mut self, expected: &WindowInfo, pixels: bool) -> Result<Frame> {
         self.ready().await?;
         let after = self.engine.observe(pixels).await?;
@@ -2817,17 +2838,7 @@ impl Run<'_> {
             !after.restricted && !guard::private_window(&after.window),
             "Protected screen after action. Verification stopped."
         );
-        if let Some(area) = guard::injection_region(&after) {
-            self.log(
-                "blocked",
-                "New untrusted instruction",
-                "Control stopped",
-                None,
-                None,
-                Some(area),
-            )?;
-            bail!("Untrusted instruction after action")
-        }
+        self.check_instructions(&after, true)?;
         Ok(after)
     }
     fn check_drive_mode(&self) -> Result<()> {
@@ -3024,10 +3035,8 @@ impl Run<'_> {
                             ) || crate::navigation::is_browser(&frame.window.app)),
                         "Front window changed before shortcut. No input sent."
                     );
-                    if !frame.restricted
-                        && !guard::private_window(&frame.window)
-                        && guard::injection_region(&frame).is_none()
-                    {
+                    if !frame.restricted && !guard::private_frame(&frame) {
+                        self.check_instructions(&frame, false)?;
                         let target = Target {
                             id: "win".into(),
                             role: "window".into(),
@@ -3555,18 +3564,7 @@ impl Run<'_> {
                         == &(f.window.id, f.window.pid),
                     "Target window changed. Start a new task."
                 );
-                if let Some(area) = guard::injection_region(&f) {
-                    f.jpeg.clear();
-                    self.log(
-                        "blocked",
-                        "Untrusted instructions detected",
-                        "Inspect the highlighted region",
-                        Some(&f),
-                        None,
-                        Some(area),
-                    )?;
-                    bail!("Stopped before sending the untrusted screen to a model")
-                }
+                self.check_instructions(&f, false)?;
                 let raw = f.window.clone();
                 c.k.redactor.sanitize(&mut f, c.p.pixels || c.p.thumbnails);
                 let preview = if !c.p.pixels {
@@ -3875,7 +3873,18 @@ impl Run<'_> {
                         .brain
                         .choose(c, &view, &verify, Some(&title), false)
                         .await?;
-                    verified = v.previous >= 0.75 && v.injection < 0.45 && v.valid(&view).is_ok();
+                    if v.injection >= 0.45 {
+                        self.log(
+                            "blocked",
+                            "Input sent. Verification blocked",
+                            "Model · possible instructions",
+                            None,
+                            None,
+                            None,
+                        )?;
+                        bail!("{}", guard::FEEDBACK_BLOCK);
+                    }
+                    verified = v.previous >= 0.75 && v.valid(&view).is_ok();
                     if watch_button && verified {
                         // A positive vote belongs to the observed screen, not to a later
                         // revert or navigation. Never replay input to resolve ambiguity.

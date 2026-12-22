@@ -6,3 +6,12 @@ export const tools = [
   'save_memory',
   'pause_or_stop_agent',
 ]
+
+// The bridge can lose a reply even after dispatch. Never echo a transport
+// exception, assume a permission was denied or retry a side effect.
+export const missingToolReply = (name) => ({
+  error:
+    name === 'run_desktop_task' || name === 'inspect_screen'
+      ? 'No desktop result came back. Check the screen, Activity and Desktop setup in Hover before trying again.'
+      : 'Tool stopped or unavailable',
+})

@@ -98,6 +98,18 @@ test('A complete Firecrawl summary can play beyond the live stream buffer limit'
   assert.equal(call.workflowReceipt, null)
 })
 
+test('Voice distinguishes an offline listener from a missing grant or a blocked result', () => {
+  const event = { type: 'tool', name: 'run_desktop_task', ok: false, error: 'private detail' }
+  const offline = voiceLine({ ...event, receipt: 'monitor_offline' })
+  assert(offline.access && /input monitor/i.test(offline.text))
+  assert(!offline.text.includes(event.error))
+  assert.match(voiceLine({ ...event, receipt: 'input_monitoring' }).text, /Input Monitoring in Desktop setup/)
+  const blocked = voiceLine({ ...event, receipt: 'desktop_untrusted_after' })
+  assert.match(blocked.text, /Input sent/)
+  assert(!blocked.access)
+  assert.match(voiceLine({ ...event, receipt: 'desktop_model_untrusted' }).text, /model/i)
+})
+
 test('Transcript text, failed calls and previews cannot impersonate a confirmed write', () => {
   const stored = { type: 'tool', name: 'save_memory', ok: true, receipt: 'saved' }
   const text = voiceLine({ ...stored, type: 'text', text: 'Saved to Memory', role: 'tool', tone: 'success' })
@@ -1031,6 +1043,24 @@ test('Every stop code from voice.rs has a visible message', () => {
   const other = voiceLine({ type: 'tool', name: 'generate_image', ok: false, receipt: 'task_timeout' })
   assert.match(other.text, /ran out of time/)
   assert.equal(voiceLine({ type: 'tool', name: 'x', ok: false, receipt: 'constructor' }).text, 'Tool stopped')
+})
+
+test('Missing desktop replies give safe next steps without forwarding a transport error', async (t) => {
+  const { AgentSession } = await import('@fishaudio/agent-client')
+  const { startFish } = await import('../public/fish-client.js')
+  t.mock.method(AgentSession, 'start', async ({ clientTools }) => clientTools)
+  let calls = 0
+  const tools = await startFish({
+    invoke: async () => {
+      calls++
+      throw Error('private fixture')
+    },
+  })
+  const reply = await tools.run_desktop_task({ goal: 'Scroll down' }, { callId: 'fixture' })
+  assert.match(reply.error, /Activity and Desktop setup/)
+  assert(!reply.error.includes('private fixture'))
+  assert.equal(calls, 1)
+  assert.equal((await tools.save_memory({}, { callId: 'fixture2' })).error, 'Tool stopped or unavailable')
 })
 
 test('A Fish call explains why it ended and shows a dropped connection', async () => {

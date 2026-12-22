@@ -942,6 +942,27 @@ const run = async (engine) => {
         await emit('run_error', { req_id: 'blocked-window', message: 'A different app is covering this control' })
         assert.match(await page.locator('#answer .stop-help').innerText(), /overlapping panels/)
         await snap('covered-control-help')
+        await page.evaluate(() => {
+          lab.fire('step', {
+            ...lab.step, req_id: 'guard-check', sequence: 1, phase: 'blocked', pick: null, clocks: {},
+            message: 'Input sent. Verification blocked', reason: 'Control label or context · system or developer instruction',
+          })
+        })
+        await emit('run_error', {
+          req_id: 'guard-check',
+          message: 'Input sent. Untrusted instructions stopped verification. Check the result before repeating anything.',
+        })
+        const reason = page.locator('.phase.blocked + .entry-label small').first()
+        assert.match(await reason.innerText(), /system or developer instruction/)
+        assert(await reason.evaluate((el) => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight + 1))
+        assert.match(await page.locator('#answer .stop-help').innerText(), /may have worked/)
+        assert(await page.locator('.entry.selected .phase.blocked').isVisible())
+        assert(await page.isHidden('.telemetry'))
+        await snap('blocked-after-input')
+        // Select the earlier timed step again for the detail and replay checks.
+        await page.locator('.entry').filter({ hasText: 'Mark all threads read' }).first().click()
+        assert(await page.isVisible('.telemetry'))
+        assert.equal(await page.innerText('#total'), '574')
         // A failed or stopped request can go back into the field, never straight to a run.
         for (const [id, message] of [['lost-request', 'Connect google in Connections'], ['stopped-request', 'Stopped']]) {
           const runs = (await calls('run')).length

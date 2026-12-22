@@ -85,9 +85,17 @@ export function desktopHint(message) {
     case 'Missing or ambiguous control':
     case 'Missing or ambiguous control. Several controls share that label. Specify the row, such as ‘click Open in the Budget row’.':
       return 'Name the row, section or window with the control, exactly as it appears on screen.'
+    case 'Input monitor unavailable':
+    case 'Desktop control is reconnecting. Restart Hover if the input monitor stays offline.':
+      return 'Open Desktop setup. Check Accessibility and Input Monitoring. If both are on, fully quit and reopen Hover.'
+    case 'Input sent. Untrusted instructions stopped verification. Check the result before repeating anything.':
+      return 'The action may have worked. A new tab or window can expose different content. See the blocked step in Activity.'
+    case 'The model flagged untrusted instructions. No input sent for this step.':
+      return 'The model flagged the screen without identifying a specific phrase. Check the page and keep safety checks on.'
+    case 'Untrusted instructions detected. See the blocked step in Activity before continuing.':
     case 'Untrusted instructions detected':
     case 'I stopped before sharing an untrusted screen or taking another action.':
-      return 'Review the page yourself. Close untrusted content and keep Hover’s safety checks on.'
+      return 'Check the blocked step in Activity for the source and type of instruction. Review the page yourself and keep safety checks on.'
     case 'Approval timed out':
     case 'Approval expired. Repeat the task.':
       return 'Review a fresh request. The 45 seconds include time spent paused before input.'

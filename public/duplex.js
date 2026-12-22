@@ -1,6 +1,6 @@
 import { speechAnalyser } from './speech-spectrum.js'
 import { DirectAudio, HUSH_MS, offerWithRoute } from './duplex-audio.js'
-import { tools as voiceTools } from './voice-tools.js'
+import { tools as voiceTools, missingToolReply } from './voice-tools.js'
 // WebRTC carries audio only. The native process owns Google authorization,
 // interaction identity and the local capability checks on every tool call.
 const stop = 'pause_or_stop_agent'
@@ -269,7 +269,7 @@ export class DuplexPeer {
       reply.is_error = typeof reply.result?.error === 'string'
     } catch {
       reply.is_error = true
-      reply.result = { error: 'Tool stopped or unavailable' }
+      reply.result = missingToolReply(name)
     }
     if (this.ending || generation !== this.toolGeneration) return
     if (this.direct) return this.direct.input('duplex_result', JSON.stringify(reply))

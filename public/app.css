@@ -1299,6 +1299,11 @@ body[data-status='review'] .led {
   font-size: 11.5px;
   color: var(--dim);
 }
+.phase.blocked + .entry-label small,
+.phase.stopped + .entry-label b {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .entry-label small:first-letter {
   text-transform: uppercase;
 }
