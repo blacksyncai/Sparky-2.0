@@ -2,6 +2,11 @@
 
 All notable changes to Hover are documented here.
 
+## [0.9.3] - 2026-12-22
+
+### Voice connections
+- Gemini Live, the Duplex WebSocket connection and Fish Realtime can now try another network address while the first is still waiting. This helps when a network advertises IPv6 but only IPv4 responds. Thanks to [@christophercallejongarcia](https://github.com/promptadvisers/hover/pull/28) for the fix and tests.
+
 ## [0.9.2] - 2026-12-22
 
 ### Voice setup

@@ -127,6 +127,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cancelling_a_call_drops_the_pending_connection() {
+        let (started, mut attempts) = tokio::sync::mpsc::unbounded_channel();
+        let first = addr("192.0.2.1:443");
+        let second = addr("[2001:db8::1]:443");
+        let mut call = Box::pin(first_to_answer(vec![first, second], move |to| {
+            let started = started.clone();
+            async move {
+                started.send(to).unwrap();
+                std::future::pending::<io::Result<()>>().await
+            }
+        }));
+        assert!(futures_util::poll!(&mut call).is_pending());
+        assert_eq!(attempts.try_recv().unwrap(), first);
+        drop(call);
+        assert_eq!(
+            attempts.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Disconnected)
+        );
+    }
+
+    #[tokio::test]
     async fn a_refused_address_gives_way_at_once_and_a_healthy_one_is_not_raced() {
         let refused = addr("[2001:db8::1]:443");
         let alive = addr("192.0.2.7:443");

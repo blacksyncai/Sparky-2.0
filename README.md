@@ -402,6 +402,7 @@ Delete the app, then remove what it stored.
 - **"Set up a model" will not go away.** Run `cargo run --manifest-path src-rust/Cargo.toml --bin reflexdesk -- doctor` from the repository root. It lists the tools, keys and local servers Hover can see.
 - **Hover will not click on macOS.** Check [macOS permissions](#3-open-the-command-bar), then Desktop setup. After a rebuild without a stable signature, remove the old entry in System Settings and add the new one.
 - **A control appears covered.** Move floating windows off the control and bring the target window to the front. Hover checks whether the intended window can receive input. If the target changes, wait for it to settle.
+- **The mic works but the call stays on Starting.** A local mic test only checks audio input. If a voice connection times out, try [Hover 0.9.3 or later](https://github.com/promptadvisers/hover/releases/latest). It can try IPv4 while an IPv6 connection is still waiting, or vice versa.
 - **The shortcut does nothing.** Another launcher owns it. Set `HOVER_SHORTCUT`, or click the menu bar or tray icon.
 - **A local model fails with a screenshot.** Text-only models reject images. Hover retries without the picture. Turn off screenshot sharing in Connections to skip the retry.
 - **Research says to connect Firecrawl.** Research needs `FIRECRAWL_API_KEY`. Everything else works without it.
