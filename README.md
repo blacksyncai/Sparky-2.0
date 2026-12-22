@@ -99,6 +99,8 @@ Ask Antigravity to **check Hover’s status**. This works without a Gemini API k
 
 On a Mac, press <kbd>Option</kbd> + <kbd>Space</kbd>, type **Open Notes** and press Return. On Windows and Linux with X11, use <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>Space</kbd> and try a text question. On Wayland, [bind a shortcut in your compositor](docs/LINUX.md#wayland-shortcuts). See the [keyboard menus and optional Omarchy theme](docs/LINUX.md#menus-and-appearance) in the Linux preview.
 
+To move the expanded panel, drag a blank spot in its header or background. Drag across a message to select text.
+
 <p align="center">
   <img src="docs/img/command-bar.png" width="565" alt="The Hover command bar with Open Notes typed in, Codex CLI selected and Safety mode on.">
 </p>
@@ -396,6 +398,7 @@ Delete the app, then remove what it stored.
 
 ## Trouble?
 
+- **The Mac command bar hasn’t appeared after launch.** A Keychain prompt may be behind another window. Check which app and item the prompt names before deciding whether to grant access. Hover reads saved keys before showing the bar.
 - **"Set up a model" will not go away.** Run `cargo run --manifest-path src-rust/Cargo.toml --bin reflexdesk -- doctor` from the repository root. It lists the tools, keys and local servers Hover can see.
 - **Hover will not click on macOS.** Check [macOS permissions](#3-open-the-command-bar), then Desktop setup. After a rebuild without a stable signature, remove the old entry in System Settings and add the new one.
 - **A control appears covered.** Move floating windows off the control and bring the target window to the front. Hover checks whether the intended window can receive input. If the target changes, wait for it to settle.

@@ -7,6 +7,10 @@ All notable changes to Hover are documented here.
 ### Voice setup
 - Pressing the floating mic in **Text only** now explains how to start a call and focuses the voice selector. Hover waits for you to choose a service and press the mic again, even with a key saved. Thanks to [@christophercallejongarcia](https://github.com/promptadvisers/hover/pull/24) for the report and prompt.
 
+### Floating panel and startup
+- Drag empty space in the expanded panel to move it. Text selection, buttons and fields keep their usual behavior. Thanks to [@christophercallejongarcia](https://github.com/promptadvisers/hover/pull/26) for the fix and browser tests.
+- Added [Mac startup guidance](README.md#trouble) for a [Keychain prompt hidden behind other windows](https://github.com/promptadvisers/hover/pull/27). Credential loading is unchanged.
+
 ## [0.9.1] - 2026-12-22
 
 ### Typing on Mac
