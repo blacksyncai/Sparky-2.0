@@ -42,7 +42,7 @@ Hover finds the button, checks the action and shows you what changed.</p>
 
 Hover is an [open-source](LICENSE) assistant that floats above your apps. Use it to open tabs, click controls, type, research a topic or make an image. You can use an existing subscription, connect an API or run a model on your computer.
 
-**New in [0.9.0](CHANGELOG.md#090---2026-12-21)** · Check your microphone before a call, hold to talk from the floating bar, or pair a phone to request a button click. Each phone request needs approval on your computer.
+**New in [0.9.4](CHANGELOG.md#094---2026-12-22)** · Ordinary requests such as “Can you close this tab?” now act on the desktop instead of only getting an answer. Hover recovers when a page changes, says why it stopped, and picks up again when you say “try again”.
 
 ## Quick start
 

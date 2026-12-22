@@ -2,7 +2,7 @@
 
 All notable changes to Hover are documented here.
 
-## [Unreleased]
+## [0.9.4] - 2026-12-22
 
 ### Hover acts instead of only answering
 - “Can you close this tab?”, “refresh the page”, “search for cats” and similar requests now go to the desktop, with or without Decision 2. Questions and small talk still get an answer.
@@ -54,8 +54,6 @@ All notable changes to Hover are documented here.
 - “Open YouTube in a new tab” and “YouTube is not loading” no longer start a YouTube search. Google Maps, Sheets, Slides and Meet open directly, and “Pull up Twitter” opens X.
 - “Find the latest email from Sarah” looks on your computer instead of the web.
 - You can look at another window while Grok writes. One post that fails to load no longer hides the rest.
-
-## [0.9.4] - 2026-12-22
 
 ### Screen access
 - Safety setup now offers text sharing, optional image settings and a way to continue with screen reading off. Quick setup checks the saved choice before marking desktop access ready.
