@@ -2,7 +2,7 @@
 //! candidate. Choose this transport *before* a WebRTC exchange. Reuse the
 //! existing interaction, including during a server requested handover.
 use super::{Interaction, Voice};
-use crate::{engine::Runtime, tools::TOOLS};
+use crate::{engine::Runtime, tools::TOOLS, voice::dial::Socket};
 use anyhow::{bail, ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use futures_util::{SinkExt, StreamExt};
@@ -13,19 +13,13 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::{
-    net::TcpStream,
     sync::mpsc,
     time::{interval, timeout, MissedTickBehavior},
 };
-use tokio_tungstenite::{
-    connect_async_with_config,
-    tungstenite::{client::IntoClientRequest, Message},
-    MaybeTlsStream, WebSocketStream,
-};
+use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message};
 use tokio_util::sync::CancellationToken;
 
 const URL: &str = "wss://generativelanguage.googleapis.com/v1beta/interactions/live";
-type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 // The device produces 20 ms frames of signed 16 kHz mono PCM.
 const FRAME: usize = 640;
 const PERIOD: Duration = Duration::from_millis(100);
@@ -203,7 +197,7 @@ async fn connect(rt: &Runtime, interaction: &Interaction) -> Result<Socket> {
     let mut req = URL.into_client_request()?;
     req.headers_mut()
         .insert("x-goog-api-key", rt.secrets().need("google")?.parse()?);
-    let (mut ws, _) = connect_async_with_config(req, None, true).await?;
+    let (mut ws, _) = crate::voice::dial::open(req).await?;
     send(
         &mut ws,
         json!({"event_type":"interaction.connect","id":interaction.provider_id}),

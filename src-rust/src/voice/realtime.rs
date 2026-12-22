@@ -3,8 +3,7 @@
 //! https://docs.fish.audio/api-reference/endpoint/websocket/realtime
 use super::*;
 use base64::{engine::general_purpose::STANDARD, Engine};
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
-type Socket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
+use dial::Socket;
 const URL: &str = "wss://api.fish.audio/v1/realtime?model=realtime-1-mini";
 const DEFAULT_VOICE: &str = "2321552f1b0d4120b89e59a108bfa9d7";
 const WORKFLOW_SAVED: &str = "Workflow saved.";
@@ -148,21 +147,19 @@ async fn handshake(keys: &Keys, voice: &str) -> Result<Socket> {
     .context("Invalid Fish Audio API key")?;
     auth.set_sensitive(true);
     req.headers_mut().insert("authorization", auth);
-    let (mut ws, _) = connect_async_with_config(req, None, true)
-        .await
-        .map_err(|err| {
-            use tokio_tungstenite::tungstenite::Error;
-            let hint = match err {
-                Error::Http(ref res) => match res.status().as_u16() {
-                    401 | 403 => "Check the Fish Audio key and realtime:write permission",
-                    402 => "Check Fish Audio API credits",
-                    429 => "Fish Audio has reached its call limit",
-                    _ => "Fish Realtime is temporarily unavailable",
-                },
-                _ => "Could not connect to Fish Realtime",
-            };
-            anyhow::anyhow!(hint)
-        })?;
+    let (mut ws, _) = dial::open(req).await.map_err(|err| {
+        use tokio_tungstenite::tungstenite::Error;
+        let hint = match err {
+            Error::Http(ref res) => match res.status().as_u16() {
+                401 | 403 => "Check the Fish Audio key and realtime:write permission",
+                402 => "Check Fish Audio API credits",
+                429 => "Fish Audio has reached its call limit",
+                _ => "Fish Realtime is temporarily unavailable",
+            },
+            _ => "Could not connect to Fish Realtime",
+        };
+        anyhow::anyhow!(hint)
+    })?;
     let mut configured = false;
     while let Some(msg) = ws.next().await {
         let msg = msg.context("Fish Realtime disconnected")?;
