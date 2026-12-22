@@ -292,6 +292,8 @@ Subscription modes run each vendor's own command line tool on your machine under
 | Gemini Live 1, Gemini 4 Live | Half duplex in Hover: the microphone pauses while a reply plays. Press Space to interrupt | `GOOGLE_API_KEY` |
 | Text only | No voice | Nothing |
 
+In **Text only**, press the floating mic to find the voice selector. Choose a service, then press the mic again. Hover keeps a saved **Text only** choice even if you add a voice key.
+
 How quickly a Fish Live 3 agent lets you interrupt depends on that agent's own settings in your Fish account (interruption sensitivity, backchannel, speaking speed). A new agent uses Fish's defaults. Use headphones for the best turn-taking: on speakers the service can hear itself.
 
 </details>

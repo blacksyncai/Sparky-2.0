@@ -674,6 +674,10 @@ function renderStatus() {
     const planner = $('#widget-planner')
     const busy = status !== 'idle' || !!live || !!preferenceChange
     planner.disabled = $('#widget-voice').disabled = busy || state.prefs.local_only
+    const voiceLabel = $('#widget-voice-label')
+    if (voiceLabel.textContent !== 'Voice' &&
+        (widgetView !== 'controls' || busy || state.prefs.local_only || state.prefs.voice !== 'text'))
+      voiceLabel.textContent = 'Voice'
     $('.widget-access').hidden = busy
     const mode = modeName(state.mode)
     const v = state.prefs.vessel
@@ -932,6 +936,7 @@ async function toggleVoice() {
     if (main) await voiceUI.choose()
     else if (p.voice === 'text' && !p.local_only) {
       showControls()
+      $('#widget-voice-label').textContent = 'Pick a voice, then press the mic'
       focusChoice('#widget-voice')
     } else
       await showConsole('connections', googleVoice(p.voice) || p.voice === 'fish_realtime' ? 'keys' : 'voice')

@@ -88,7 +88,7 @@ Voice is configured separately from your main text model, so you can pair any br
 - **Gemini Live Duplex 1 or Gemini Live 1:**
   1. Add `GOOGLE_API_KEY` from Google AI Studio.
   2. Select **Gemini Live Duplex 1** (full-duplex) or **Gemini Live 1** (half-duplex; press Space to interrupt) in the voice selector on **Session**.
-- **Text only:** Leave voice off. Every desktop, research, workflow, and Studio tool works identically by typing.
+- **Text only:** Leave voice off. You can still type requests. In the floating bar, pressing the mic shows the voice selector. Choose a service, then press the mic again to start a call. Saving an API key alone keeps your existing **Text only** setting.
 
 Choose **Connections > Voice > Test mic** to check the input level locally before starting a call. Turn on **Start calls muted**, save, then use **Hold to talk** in the floating bar. A muted call can still use provider credits. [See the controls](README.md#test-your-mic-and-hold-to-talk).
 

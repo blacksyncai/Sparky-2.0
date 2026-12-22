@@ -2,6 +2,11 @@
 
 All notable changes to Hover are documented here.
 
+## [0.9.2] - 2026-12-22
+
+### Voice setup
+- Pressing the floating mic in **Text only** now explains how to start a call and focuses the voice selector. Hover waits for you to choose a service and press the mic again, even with a key saved. Thanks to [@christophercallejongarcia](https://github.com/promptadvisers/hover/pull/24) for the report and prompt.
+
 ## [0.9.1] - 2026-12-22
 
 ### Typing on Mac

@@ -142,7 +142,7 @@ export function widget() {
     ${mode}
     <div class="model-line">
       <div><small>Execution model</small>${select('widget-planner', executors, 'Execution model')}</div>
-      <div><small>Voice</small>${select('widget-voice', voices, 'Voice service')}</div>
+      <div><small id="widget-voice-label" role="status">Voice</small>${select('widget-voice', voices, 'Voice service')}</div>
     </div>
     <div class="width-setting"><label for="bar-width">Bar width</label><input id="bar-width" type="range" min="316" max="640" step="4" value="424"><output for="bar-width">424</output><button type="button" data-action="reset-place">Reset position &amp; size</button></div>
   </div>

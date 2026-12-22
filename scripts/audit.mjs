@@ -1858,13 +1858,34 @@ const run = async (engine) => {
         assert.equal((await calls('show')).length, beforeChoices)
         assert.equal((await calls('permission')).length, 0)
         assert.equal((await calls('voice_open')).length, 0)
-        await action('mic')
+        // A saved provider key is not a request to change the user's voice setting.
+        const savedKeys = await page.evaluate(() => ({ ...lab.state.keys }))
+        for (const keys of [savedKeys, { ...savedKeys, google: false, fish: false }]) {
+          await emit('focus', { view: 'compose' })
+          assert.equal(await page.textContent('#widget-voice-label'), 'Voice')
+          await page.evaluate((keys) => {
+            lab.state.keys = keys
+            lab.fire('settings', lab.state)
+          }, keys)
+          await action('mic')
+          assert(await page.isVisible('#widget-voice-label'))
+          assert.match(await page.innerText('#widget-voice-label'), /Pick a voice, then press the mic/)
+          assert.equal(await page.inputValue('#widget-voice'), 'text')
+          assert.equal(await page.evaluate(() => document.activeElement.id), 'widget-voice')
+          assert.equal((await calls('select_model')).length, beforeModelChoices + 5)
+          assert.equal((await calls('voice_open')).length, 0)
+          assert.equal((await calls('permission')).length, 0)
+        }
+        await snap('widget-voice-off')
         assert.equal((await calls('run')).length, 0)
-        await page.evaluate(() => {
+        await page.evaluate((keys) => {
+          lab.state.keys = keys
+          lab.fire('settings', lab.state)
           lab.fire('state', { state: 'running' })
           lab.fire('step', lab.step)
           document.querySelector('#notice').hidden = true
-        })
+        }, savedKeys)
+        assert.equal(await page.textContent('#widget-voice-label'), 'Voice')
         await snap('widget-active')
         await click('.latency')
         await snap('widget-timing')
