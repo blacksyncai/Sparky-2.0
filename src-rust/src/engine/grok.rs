@@ -570,7 +570,7 @@ impl Run<'_> {
             let mut action = Action::resolve(&f, &step, &pick)?;
             action.target.role = "GrokComposer".into();
             if let Some(preview) = self
-                .execute_agent_action(c, &mut f, &step, &pick, &action)
+                .execute_agent_action(c, &mut f, &step, &pick, &action, false)
                 .await?
             {
                 return Ok(preview);

@@ -589,6 +589,23 @@ fn exact_typed_text_is_available_for_approval_and_excluded_from_the_activity_lab
     ));
     s.text = Some("test\u{202e}hidden".into());
     assert!(s.valid().is_err());
+    for hidden_break in ['\u{2028}', '\u{2029}'] {
+        s.text = Some(format!("first{hidden_break}second"));
+        assert!(s.valid().is_err(), "{hidden_break:?}");
+    }
+    s.text = Some("a".repeat(1500));
+    s.valid().unwrap();
+    s.text = Some("é".repeat(750));
+    s.valid().unwrap();
+    s.text = Some("é".repeat(751));
+    assert!(s
+        .valid()
+        .unwrap_err()
+        .to_string()
+        .contains("1500 UTF-8 bytes"));
+    s.text = Some("a".repeat(1501));
+    let long = s.valid().unwrap_err().to_string();
+    assert!(long.starts_with("That text is too long"), "{long}");
 }
 #[tokio::test]
 async fn code_proposals_fail_before_network_on_credential_data() {

@@ -123,6 +123,29 @@ fn literal_click(goal: &str, done: usize, f: &Frame) -> bool {
         }) && matches.next().is_none()
     })
 }
+/// A line break typed into another app can submit a form or send a message
+/// early. Offer one line for explicit approval instead. Tabs and other
+/// control characters stay, for `Step::valid` to reject.
+fn one_line(text: &str) -> Option<String> {
+    let breaks = |c: char| matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}');
+    if text.len() > Step::MAX_TEXT_BYTES || !text.contains(breaks) {
+        return None;
+    }
+    let mut lines: Vec<&str> = text.split(breaks).collect();
+    let last = lines.len() - 1;
+    // Spaces at the two outer ends of the text are not beside a break.
+    for (i, line) in lines.iter_mut().enumerate() {
+        if i > 0 {
+            *line = line.trim_start_matches(' ');
+        }
+        if i < last {
+            *line = line.trim_end_matches(' ');
+        }
+    }
+    lines.retain(|line| !line.is_empty());
+    Some(lines.join(" "))
+}
+
 fn has_followup(goal: &str) -> bool {
     let q = goal.to_lowercase();
     [" then ", " and ", " followed by ", ", ", ";", " after "]
@@ -826,6 +849,19 @@ impl Run<'_> {
                         .is_some_and(|t| t.contains("[private]")),
                 "Remove private values from this step"
             );
+            // Keep literal input and modes without review on their original
+            // validation path. Check both versions before showing a proposal.
+            let mut joined = false;
+            if self.mode == Mode::Drive && insertion.is_none() {
+                if let Some(line) = step.text.as_deref().and_then(one_line) {
+                    ensure!(
+                        !c.k.redactor.secret(&line) && !line.contains("[private]"),
+                        "Remove private values from this step"
+                    );
+                    step.text = Some(line);
+                    joined = true;
+                }
+            }
             if choice.is_none() && step.text.is_none() && !step.double && step.drag_to.is_none() {
                 step.click = Some(ClickBinding::Requested);
                 if !step.goal.to_lowercase().starts_with("click ")
@@ -884,7 +920,7 @@ impl Run<'_> {
             );
             *sent += 1;
             let result = match self
-                .execute_agent_action(c, &mut f, &step, &pick, &action)
+                .execute_agent_action(c, &mut f, &step, &pick, &action, joined)
                 .await
             {
                 Err(error) if moved < 3 && error.is::<Moved>() => {
@@ -1069,10 +1105,20 @@ impl Run<'_> {
         s: &Step,
         pick: &Pick,
         action: &Action,
+        joined: bool,
     ) -> Result<Option<Value>> {
         let engine = self.engine;
         let start = Instant::now();
         let verdict = guard::judge_with(f, s, pick, self.mode, self.origin, false, c.p.client_yolo);
+        let verdict = match verdict {
+            Verdict::Allow if joined => {
+                Verdict::Confirm("Check the text. Line breaks removed.".into())
+            }
+            Verdict::Confirm(why) if joined => {
+                Verdict::Confirm(format!("{why}. Line breaks removed."))
+            }
+            other => other,
+        };
         let rect = action.target.rect;
         let title = c.k.redactor.display(&action.label());
         f.clocks.safety = elapsed(start);
@@ -1105,8 +1151,9 @@ impl Run<'_> {
                 ),
                 reason: reason.clone(),
                 details: format!(
-                    "{}\n{} · {}",
+                    "{}\n{}{} · {}",
                     action.description(),
+                    if joined { "Line breaks removed.\n" } else { "" },
                     f.window.app,
                     action.target.context
                 ),
@@ -1376,6 +1423,24 @@ mod tests {
             "Search YouTube for this",
             &url("https://youtube.com.evil.example/")
         ));
+    }
+
+    #[test]
+    fn one_line_trims_only_beside_a_line_break() {
+        for (planned, typed) in [
+            ("  first\nsecond  ", "  first second  "),
+            ("  first  \r\n  second  ", "  first second  "),
+            ("\n  first\n\n \nsecond  \n", "first second"),
+            ("  first\u{2028}", "  first"),
+            ("\u{2029}second  ", "second  "),
+            ("  untouched  ", "  untouched  "),
+        ] {
+            assert_eq!(
+                one_line(planned).as_deref().unwrap_or(planned),
+                typed,
+                "{planned:?}"
+            );
+        }
     }
 
     #[test]

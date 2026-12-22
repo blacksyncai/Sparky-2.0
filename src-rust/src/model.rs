@@ -371,6 +371,8 @@ pub struct Step {
     pub open_app: Option<String>,
 }
 impl Step {
+    pub(crate) const MAX_TEXT_BYTES: usize = 1500;
+
     pub fn new(goal: impl Into<String>) -> Self {
         Self {
             goal: goal.into(),
@@ -502,11 +504,15 @@ impl Step {
         );
         if let Some(t) = &self.text {
             ensure!(
+                t.len() <= Self::MAX_TEXT_BYTES,
+                "That text is too long to type at once. The limit is {} UTF-8 bytes.",
+                Self::MAX_TEXT_BYTES
+            );
+            ensure!(
                 !t.is_empty()
-                    && t.len() <= 1500
                     && !t.chars().any(|v| v.is_control()
-                        || matches!(v,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')),
-                "Only plain text is accepted"
+                        || matches!(v,'\u{2028}'..='\u{202e}'|'\u{2066}'..='\u{2069}')),
+                "Use one line of plain text without tabs or control characters"
             );
         }
         if let Some(k) = &self.hotkey {
