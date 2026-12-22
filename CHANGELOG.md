@@ -2,6 +2,14 @@
 
 All notable changes to Hover are documented here.
 
+## [0.9.5] - 2026-12-22
+
+### Typing and approvals
+- In Safety mode, Hover shows you the single line it will type when the screen planner suggests multiple lines. You can cancel before anything is typed. Hover rejects hidden Unicode line breaks in direct input and explains the 1500-byte limit.
+- When two actions need approval in a row, a late response to the first card can no longer hide the second card or replace its reason.
+
+Thanks to [@nbost130](https://github.com/nbost130) for [#29](https://github.com/promptadvisers/hover/pull/29) and [#30](https://github.com/promptadvisers/hover/pull/30).
+
 ## [0.9.4] - 2026-12-22
 
 ### Hover acts instead of only answering

@@ -134,6 +134,8 @@ Take the inbox above. Hover can read the names of controls in the active window 
 
 Try **Open a new tab** with your browser in front. Hover checks for exactly one new tab in that window and keeps track of the original tabs. If the browser doesn’t expose tab identities, check the tab bar yourself. Hover sends the shortcut once.
 
+Hover types one line at a time, up to 1500 UTF-8 bytes. In Safety mode, if the screen planner suggests multiple lines, Hover joins them and asks you to check the exact text. Look for **and press Enter** if the action also submits the text. Choose **Cancel** if you need to keep the line breaks.
+
 To try typing on Mac, bring an empty plain text document in TextEdit to the front. In Safety mode, enter **Type hello from Hover** in Hover. Check that the card says **Type in Text field** and shows **hello from Hover** before approving. Hover checks the text twice in the same window. If it cannot verify the result, it stops. Check the document before trying again.
 
 [Hover 0.9.1](CHANGELOG.md#091---2026-12-22) fixes a false “A different app is covering this control” warning on macOS 27 when Notification Center is transparent. If a banner covers the field, wait for it to clear before trying again.
