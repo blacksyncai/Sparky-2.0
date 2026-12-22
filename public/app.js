@@ -1264,11 +1264,12 @@ function displayReview(card) {
 async function review(allow) {
   if (!reviewId || confirmed) return
   confirmed = true
+  const nonce = reviewId
   all('button').forEach((b) => (b.disabled = true))
   try {
-    await send('review', { nonce: reviewId, allow })
+    await send('review', { nonce, allow })
   } catch {
-    $('#reason').textContent = 'This approval is no longer active.'
+    if (reviewId === nonce) $('#reason').textContent = 'This approval is no longer active.'
   }
 }
 function event(kind, payload) {

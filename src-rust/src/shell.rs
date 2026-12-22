@@ -3,7 +3,7 @@ use crate::{
     connections::Connections,
     engine::{Network, Runtime},
     fish::Fish,
-    model::{Mode, Origin, Rect, Review},
+    model::{Mode, Origin, Rect},
     platform::{DesktopDriver, Native},
     providers, research,
     settings::{self, Speech},
@@ -183,6 +183,7 @@ fn receipt_outcome(answer: Option<Receipt>) -> Result<()> {
 }
 
 struct Desktop {
+    shown_card: Mutex<Option<String>>,
     place: Mutex<WidgetPlace>,
     rt: Arc<Runtime>,
     voice: Voice,
@@ -615,6 +616,28 @@ fn source_display_picker(app: &AppHandle, nonce: Option<&str>, reference: u32) {
     });
 }
 
+// Only Stop may dismiss a card without identifying it.
+fn dismiss_card(shown: &mut Option<String>, nonce: Option<&str>) -> bool {
+    if nonce.is_some() && shown.as_deref() != nonce {
+        return false;
+    }
+    *shown = None;
+    true
+}
+
+// Serialize native window changes on the UI thread. Never hold the card
+// lock across a window call, including when Stop arrives from the UI.
+fn hide_review(app: &AppHandle, nonce: Option<String>) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let state = handle.state::<Desktop>();
+        if dismiss_card(&mut state.shown_card.lock().unwrap(), nonce.as_deref()) {
+            hide(&handle, "confirm");
+            hide(&handle, "overlay");
+        }
+    });
+}
+
 fn display_event(app: &AppHandle, kind: &str, payload: Value) {
     match kind {
         #[cfg(target_os = "macos")]
@@ -638,16 +661,23 @@ fn display_event(app: &AppHandle, kind: &str, payload: Value) {
             }
         }
         "review" => {
-            if let (Ok(card), Ok(win)) = (
-                serde_json::from_value::<Review>(payload.clone()),
-                guard_window(app),
-            ) {
-                if position(app, &win, card.rect, true).is_ok() {
-                    send(app, "confirm", "review", &payload);
-                    let _ = win.show();
-                    let _ = win.set_focus();
+            let handle = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                let state = handle.state::<Desktop>();
+                // A queued event may have expired or been cancelled by Stop.
+                let Some(card) = state.rt.card() else { return };
+                if payload["nonce"].as_str() != Some(card.nonce.as_str()) {
+                    return;
                 }
-            }
+                if let Ok(win) = guard_window(&handle) {
+                    if position(&handle, &win, card.rect, true).is_ok() {
+                        *state.shown_card.lock().unwrap() = Some(card.nonce);
+                        send(&handle, "confirm", "review", &payload);
+                        let _ = win.show();
+                        let _ = win.set_focus();
+                    }
+                }
+            });
             return;
         }
         "desktop" | "request" if kind == "desktop" || payload["desktop"] == true => {
@@ -682,13 +712,17 @@ fn display_event(app: &AppHandle, kind: &str, payload: Value) {
             send(app, "console", kind, &payload);
             return;
         }
-        "dismiss" | "halt" => {
-            #[cfg(target_os = "macos")]
-            if kind == "halt" {
-                source_display_picker(app, None, 0);
+        "dismiss" => {
+            if let Some(nonce) = payload["nonce"].as_str() {
+                hide_review(app, Some(nonce.to_owned()));
             }
-            hide(app, "confirm");
-            hide(app, "overlay");
+            // Never forward a review nonce to the console or widget.
+            return;
+        }
+        "halt" => {
+            #[cfg(target_os = "macos")]
+            source_display_picker(app, None, 0);
+            hide_review(app, None);
         }
         "voice_asset" => {
             send(app, "widget", kind, &payload);
@@ -1898,6 +1932,7 @@ fn startup(app: &AppHandle) -> Result<()> {
         }
     }
     app.manage(Desktop {
+        shown_card: Default::default(),
         place: Mutex::new(WidgetPlace::load()),
         rt: rt.clone(),
         connections: Connections::new(settings::use_vault()),
@@ -2261,6 +2296,19 @@ pub fn run() {
 }
 #[cfg(test)]
 mod profile_tests {
+    #[test]
+    fn a_late_dismiss_leaves_a_newer_card_up() {
+        use super::dismiss_card;
+        let mut shown = Some("second".to_owned());
+        assert!(!dismiss_card(&mut shown, Some("first")));
+        assert_eq!(shown.as_deref(), Some("second"));
+        assert!(dismiss_card(&mut shown, Some("second")));
+        assert!(!dismiss_card(&mut shown, Some("second")));
+        shown = Some("third".to_owned());
+        assert!(dismiss_card(&mut shown, None), "Stop hides any card");
+        assert!(!dismiss_card(&mut shown, Some("third")));
+    }
+
     #[test]
     fn a_failed_control_reports_its_own_reason() {
         let outcome = |answer| super::receipt_outcome(answer).map_err(|e| e.to_string());

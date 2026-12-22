@@ -1565,6 +1565,77 @@ async fn early_followup_still_waits_for_local_review_and_stops_on_rejection() {
     assert_eq!(lab.b.calls.load(SeqCst), 2);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn answering_a_card_never_hides_the_next_one() {
+    let mut lab = Lab::new(
+        TestWindow {
+            external: true,
+            followup: Some("Delete File"),
+            ..Default::default()
+        },
+        0,
+        false,
+    );
+    let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = events.clone();
+    let cards = Arc::new(AtomicUsize::new(0));
+    let logged = cards.clone();
+    let dismissed = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let nonces = dismissed.clone();
+    Arc::get_mut(&mut lab.rt).unwrap().sink = Arc::new(move |kind, data| {
+        if kind == "review" {
+            log.lock().unwrap().push(kind.to_string());
+            cards.fetch_add(1, SeqCst);
+            return;
+        }
+        if kind != "dismiss" {
+            return;
+        }
+        // Give a task that is already awake time to open its next card.
+        for _ in 0..200 {
+            if cards.load(SeqCst) > 1 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        nonces.lock().unwrap().push(data["nonce"].clone());
+        log.lock().unwrap().push(kind.to_string());
+    });
+    let rt = lab.rt.clone();
+    let job = tokio::spawn(async move {
+        rt.run(
+            "seq".into(),
+            "Click Send Email, then click Delete File.".into(),
+            Origin::Local,
+        )
+        .await
+    });
+    let mut answered = Vec::new();
+    for (i, label) in ["Send Email", "Delete File"].into_iter().enumerate() {
+        // Wait by the clock. With two workers, `pending` can give up while a
+        // loaded machine is still starting the task. A card is pending before
+        // its review event, so wait for the event.
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while logged.load(SeqCst) <= i {
+                sleep(Duration::from_millis(8)).await;
+            }
+        })
+        .await
+        .expect("Expected an approval");
+        let card = lab.rt.card().expect("Expected an approval");
+        assert!(card.label.contains(label), "{}", card.label);
+        lab.rt.respond(&card.nonce, true).unwrap();
+        answered.push(card.nonce);
+    }
+    job.await.unwrap().unwrap();
+    assert_eq!(lab.count(), 2);
+    assert_eq!(
+        *events.lock().unwrap(),
+        ["review", "dismiss", "review", "dismiss"]
+    );
+    assert_eq!(*dismissed.lock().unwrap(), answered);
+}
+
 #[tokio::test]
 async fn routine_click_accepts_a_disappearing_target_without_repeating_input() {
     for pending_reads in [0, 1, 2, 4] {

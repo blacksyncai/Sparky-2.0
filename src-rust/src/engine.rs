@@ -1648,6 +1648,13 @@ impl Runtime {
         );
         let item = pending.take().unwrap();
         drop(pending);
+        // Take the card down before waking the step. The step may already be
+        // gone, or may put up its next card at once, which this must not hide.
+        // The nonce keeps a late dismiss from hiding another task's card.
+        self.event(
+            "dismiss",
+            json!({"req_id":item.card.req_id,"nonce":item.card.nonce}),
+        );
         if allow {
             ensure!(self.lock.approved(item.ticket), "Run cancelled");
             item.answer
@@ -1661,16 +1668,18 @@ impl Runtime {
             let _ = item.answer.send(false);
             self.lock.finish(item.ticket);
         }
-        self.event("dismiss", json!({"req_id":item.card.req_id}));
         self.changed.notify_waiters();
         Ok(())
     }
     fn dismiss(&self, t: u64) {
         let mut pending = self.pending.lock().unwrap();
         if pending.as_ref().is_some_and(|v| v.ticket == t) {
-            pending.take();
+            let item = pending.take().unwrap();
             drop(pending);
-            self.event("dismiss", json!({}));
+            self.event(
+                "dismiss",
+                json!({"req_id":item.card.req_id,"nonce":item.card.nonce}),
+            );
         }
         let mut active = self.active.lock().unwrap();
         if *active == Some(t) {
