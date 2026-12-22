@@ -1,5 +1,34 @@
 // Use pointer capture rather than a native drag region. A stationary click
 // still activates the button and the text field stays selectable.
+const controls =
+  'button, input, textarea, select, option, a[href], label, summary, dialog, [contenteditable]:not([contenteditable="false"]), [role="button"], [role="option"], [role="listbox"], [role="menu"], [role="menuitem"], [role="slider"], [role="tab"]'
+
+// Text the user may select, nearest explicit user-select wins. The body opts out.
+function selectable(el, root) {
+  for (let node = el; node && node !== root.parentElement; node = node.parentElement) {
+    const style = getComputedStyle(node)
+    const mode = style.webkitUserSelect || style.userSelect
+    if (mode === 'text' || mode === 'all') return true
+    if (mode === 'none') return false
+  }
+  return false
+}
+
+// A press on a scrollbar targets the scrolling element itself.
+const onScrollbar = (el, e) =>
+  (el.scrollHeight > el.clientHeight && e.offsetX >= el.clientLeft + el.clientWidth) ||
+  (el.scrollWidth > el.clientWidth && e.offsetY >= el.clientTop + el.clientHeight)
+
+// Marked handles move even though they are buttons. Elsewhere any empty surface
+// moves the window, while controls, selectable text and scrollbars keep their own behavior.
+function grabTarget(target, root, e) {
+  if (!(target instanceof Element) || !root.contains(target)) return null
+  const handle = target.closest('[data-grab]')
+  if (handle) return handle
+  if (target.closest(controls) || selectable(target, root) || onScrollbar(target, e)) return null
+  return target
+}
+
 export function widgetGesture(root, send, onError) {
   let drag,
     pending,
@@ -22,8 +51,9 @@ export function widgetGesture(root, send, onError) {
   }
   root.addEventListener('pointerdown', (e) => {
     suppress = false
-    const handle = e.target.closest('[data-grab]')
-    if (!handle || e.button !== 0 || !e.isTrusted) return
+    if (e.button !== 0 || !e.isTrusted) return
+    const handle = grabTarget(e.target, root, e)
+    if (!handle) return
     handle.setPointerCapture(e.pointerId)
     drag = { id: e.pointerId, x: e.clientX, y: e.clientY, startX: e.screenX, startY: e.screenY }
   })

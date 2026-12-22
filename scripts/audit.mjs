@@ -1715,6 +1715,27 @@ const run = async (engine) => {
         assert.equal(await page.locator('.feed-msg').count(),2)
         assert.match(await page.innerText('#widget-feed'), /Earlier reply/)
         await snap('widget-conversation')
+        // Empty surfaces move the panel. Chat text stays selectable and buttons stay clickable.
+        const dragFrom = async (x, y) => {
+          const before = (await calls('move_widget')).length
+          await page.mouse.move(x, y)
+          await page.mouse.down()
+          await page.mouse.move(x + 60, y + 10, { steps: 6 })
+          await page.mouse.up()
+          await page.waitForTimeout(50)
+          return (await calls('move_widget')).slice(before)
+        }
+        const toolbar = await page.locator('.chat-toolbar').boundingBox()
+        const lastControl = await page.locator('.chat-toolbar > *:visible').last().boundingBox()
+        const blank = await dragFrom((lastControl.x + lastControl.width + toolbar.x + toolbar.width) / 2, toolbar.y + toolbar.height / 2)
+        assert(blank.length > 1 && blank.at(-1).data.done, 'Dragging an empty toolbar area should move the panel')
+        await page.evaluate(() => getSelection().removeAllRanges())
+        const text = await page.locator('.feed-msg p').last().boundingBox()
+        assert.equal((await dragFrom(text.x + 2, text.y + text.height / 2)).length, 0, 'Dragging chat text should select it')
+        assert.notEqual(await page.evaluate(() => getSelection().toString()), '')
+        await page.evaluate(() => getSelection().removeAllRanges())
+        const newChat = await page.locator('.new-chat').boundingBox()
+        assert.equal((await dragFrom(newChat.x + newChat.width / 2, newChat.y + newChat.height / 2)).length, 0, 'Buttons should not move the panel')
         assert(await page.isHidden('.mini-status'))
         await size(316,368)
         await snap('widget-conversation-narrow')
