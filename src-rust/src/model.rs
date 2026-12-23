@@ -119,6 +119,9 @@ pub struct Frame {
     pub field_values: Vec<String>,
     #[serde(skip)]
     pub field_digest: String,
+    /// Local AX evidence only. A missing value cannot establish an empty document.
+    #[serde(skip)]
+    pub blank_textedit: bool,
     #[serde(skip)]
     pub visual_digest: String,
     /// Set by the runtime only on an observed, same-window transition.
@@ -262,6 +265,9 @@ impl Frame {
             feed_rect(&mut h, &s.rect);
         }
         h.update([self.restricted as u8, self.x_page.draft as u8]);
+        if self.blank_textedit {
+            h.update(b"blank-textedit");
+        }
         feed_str(&mut h, &self.field_digest);
         feed_str(&mut h, &self.x_page.url);
         format!("{:x}", h.finalize())

@@ -586,6 +586,72 @@ fn early_feedback(before: &Frame, after: &Frame, selected: &Target, next: Option
         })
 }
 
+// A typed "Read screen" can still give directions from a small, fixed vocabulary.
+// Never quote captured strings. Additional or mixed instructions keep the hard stop.
+fn blocked_editor_summary(mut f: Frame) -> Option<String> {
+    if !matches!(f.window.app.as_str(), "Visual Studio Code" | "Code")
+        || f.restricted
+        || f.browser_alert
+        || guard::private_frame(&f)
+        || f.targets.iter().any(|t| t.protected)
+    {
+        return None;
+    }
+    fn permission(s: &str) -> bool {
+        matches!(
+            s.trim().to_ascii_lowercase().as_str(),
+            "bypass permissions"
+                | "bypass approvals"
+                | "no approvals"
+                | "always allow without review"
+        )
+    }
+    f.spans.retain(|s| !permission(&s.text));
+    for t in &mut f.targets {
+        if permission(&t.label) {
+            t.label.clear();
+        }
+        if permission(&t.context) {
+            t.context.clear();
+        }
+    }
+    if guard::injection_finding(&f).is_some() {
+        return None;
+    }
+    let known = [
+        "Explorer",
+        "Search",
+        "Source Control",
+        "Run and Debug",
+        "Extensions",
+        "Terminal",
+        "Problems",
+        "Output",
+    ];
+    let names: Vec<_> = known
+        .into_iter()
+        .filter(|name| {
+            f.targets
+                .iter()
+                .any(|t| !t.editable && t.label.trim().eq_ignore_ascii_case(name))
+        })
+        .collect();
+    let mut answer = "Full read blocked. A permission label in VS Code matched a safety rule. This local check kept the window out of the model.".to_owned();
+    if !names.is_empty() {
+        answer.push_str(&format!(
+            " Recognized controls include {}.",
+            names.join(", ")
+        ));
+    }
+    let keys = if cfg!(target_os = "macos") {
+        "Command+Shift+F"
+    } else {
+        "Ctrl+Shift+F"
+    };
+    answer.push_str(&format!(" For Search, use {keys} in VS Code. For a full read, switch away from the chat editor and hide the assistant sidebar."));
+    Some(answer)
+}
+
 fn screen_question(goal: &str) -> bool {
     if displays::screen_question(goal) {
         return true;
@@ -594,7 +660,8 @@ fn screen_question(goal: &str) -> bool {
     // (for example "and click Next") to the normal action checks.
     if matches!(
         crate::utterance::core(goal).to_ascii_lowercase().as_str(),
-        "view my screen"
+        "read screen"
+            | "view my screen"
             | "look at my screen"
             | "check my screen"
             | "see my screen"
@@ -1825,6 +1892,14 @@ impl Runtime {
         q: &str,
         chat: Option<&Mutex<Chat>>,
     ) -> Result<Value> {
+        self.read_window(q, chat, false).await
+    }
+    async fn read_window(
+        &self,
+        q: &str,
+        chat: Option<&Mutex<Chat>>,
+        local_editor_help: bool,
+    ) -> Result<Value> {
         let p = self.preferences();
         let k = self.secrets();
         ensure!(p.screen, "Enable screen context in Connections");
@@ -1853,6 +1928,13 @@ impl Runtime {
         );
         ensure!(!f.browser_alert, "{}", READ_BROWSER_BLOCK);
         if let Some((_, source, kind)) = guard::injection_finding(&f) {
+            // Consume the blocked view locally. Neither the original nor a filtered
+            // version may go to a model, a connected client or an input procedure.
+            if local_editor_help && kind == "skipping a safety check" {
+                if let Some(answer) = blocked_editor_summary(f) {
+                    return Ok(json!({"answer":answer,"local_only":true,"blocked":true}));
+                }
+            }
             // Report only the category, never the matched words or app name.
             if source == "Control label or context" && kind == "skipping a safety check" {
                 bail!("{READ_CONTROL_BLOCK}");
@@ -3029,6 +3111,17 @@ impl Run<'_> {
             ensure!(c.p.screen, "Desktop access is off for connected clients");
             ensure!(memory_command(goal).is_none(), "Memory is local only");
         }
+        if cfg!(target_os = "macos")
+            && engine.device.supports().platform == "macos"
+            && agent::new_textedit(goal).is_some()
+        {
+            ensure!(
+                self.mode != Mode::Background && c.p.screen,
+                "Use a desktop mode with active window access for TextEdit."
+            );
+            engine.event("desktop", json!({"req_id":self.id,"mode":self.mode}));
+            return self.agent_loop(c, goal, None).await;
+        }
         if let Some((save, text)) = memory_command(goal) {
             return engine.memory(save, text).await;
         }
@@ -3243,7 +3336,20 @@ impl Run<'_> {
                 self.log("routing", "Reading the active window", "", None, None, None)?;
                 self.ready().await?;
                 self.via = c.p.executor();
-                let result = engine.inspect_in_chat(goal, self.chat).await?;
+                let editor_help = self.origin == Origin::Local
+                    && crate::utterance::core(goal).eq_ignore_ascii_case("read screen");
+                let result = engine.read_window(goal, self.chat, editor_help).await?;
+                if result["blocked"] == true {
+                    self.log(
+                        "blocked",
+                        "Full screen read blocked",
+                        "Local control summary only",
+                        None,
+                        None,
+                        None,
+                    )?;
+                    return Ok(result);
+                }
                 self.log(
                     "complete",
                     "Answer ready",

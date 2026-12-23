@@ -72,6 +72,29 @@ fn textedit_area(f: &Frame) -> Option<&Target> {
         .then_some(area)
 }
 
+// A narrowly specified new-document request. Do not reinterpret a planner's
+// text as a literal, or infer that a file picker is a document.
+pub(super) fn new_textedit(goal: &str) -> Option<&str> {
+    static COMMAND: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r#"(?i)^(?:please )?(?:open|launch) textedit (?:and|then|and then) type ["“]([a-z]+(?: [a-z]+)*)["”] (?:inside|in|into) a new (?:textedit )?document[.!]?$"#).unwrap()
+    });
+    let text = COMMAND.captures(goal)?.get(1)?.as_str();
+    (short_literal(text) && !guard::injected(text)).then_some(text)
+}
+
+fn untitled_document(frame: &Frame) -> Option<&Target> {
+    static UNTITLED: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"^Untitled(?: [0-9]+)?$").unwrap());
+    if !frame.blank_textedit
+        || !UNTITLED.is_match(&frame.window.title)
+        || !frame.field_digest.is_empty()
+        || !frame.field_values.is_empty()
+    {
+        return None;
+    }
+    textedit_area(frame)
+}
+
 // Limit local binding to short literal words. Leave destinations, conditions,
 // references and follow-up actions to the normal planner.
 fn textedit_literal<'a>(goal: &'a str, f: &Frame) -> Option<(&'a str, String)> {
@@ -82,6 +105,12 @@ fn textedit_literal<'a>(goal: &'a str, f: &Frame) -> Option<(&'a str, String)> {
     static LITERAL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r"(?i)^(?:type ([a-z]+(?: [a-z]+)*)|write the words ([a-z]+(?: [a-z]+)*) in this textedit document)$").unwrap()
     });
+    let parts = LITERAL.captures(goal)?;
+    let text = parts.get(1).or_else(|| parts.get(2))?.as_str();
+    short_literal(text).then(|| (text, area.id.clone()))
+}
+
+fn short_literal(text: &str) -> bool {
     static RESERVED: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(concat!(
             r"(?i)\b(?:in|into|to|on|at|here|there|if|unless|when|until|before|after|then|",
@@ -91,9 +120,7 @@ fn textedit_literal<'a>(goal: &'a str, f: &Frame) -> Option<(&'a str, String)> {
         ))
         .unwrap()
     });
-    let parts = LITERAL.captures(goal)?;
-    let text = parts.get(1).or_else(|| parts.get(2))?.as_str();
-    (text.len() <= 64 && !RESERVED.is_match(text)).then(|| (text, area.id.clone()))
+    text.len() <= 64 && !RESERVED.is_match(text)
 }
 
 /// The `done`-th directive of the request, when the whole request is free of
@@ -414,6 +441,35 @@ impl Run<'_> {
         }
         Ok(frame)
     }
+    // macOS may activate a process before WindowServer has published a usable
+    // window. Wait only immediately after an app launch. Never retry an input,
+    // a guard refusal or a change of app or window.
+    async fn launched_view(&mut self, pid: u32, mut id: u64, pixels: bool) -> Result<Frame> {
+        let start = Instant::now();
+        for at in [0, 60, 160, 340, 600, 950, 1450, 2100, 3000] {
+            tokio::time::sleep(Duration::from_millis(at).saturating_sub(start.elapsed())).await;
+            self.ready().await?;
+            self.check_drive_mode()?;
+            if id == 0 {
+                let dev = self.engine.device.clone();
+                let info = tokio::task::spawn_blocking(move || dev.launch_info(None)).await??;
+                ensure!(
+                    info.pid == pid,
+                    "Focus changed during launch. No follow-up input sent."
+                );
+                if info.window == 0 {
+                    continue;
+                }
+                id = info.window.into();
+            }
+            match self.agent_observation(pixels, Some((pid, id))).await {
+                Err(e) if e.to_string() == "Focus a desktop window first" => continue,
+                other => return other,
+            }
+        }
+        bail!("The app opened without a usable window. Open a document and repeat just the remaining step. No follow-up input sent.")
+    }
+
     pub(super) async fn agent_loop(
         &mut self,
         c: &Session<'_>,
@@ -435,6 +491,21 @@ impl Run<'_> {
         let current_view = references_current_view(goal);
         let navigation_first = initial_view.is_none() && wants_navigation(goal) && !current_view;
         let close_tab = chrome::current_tab_request(goal);
+        let mac = engine.device.supports().platform == "macos";
+        let new_document = mac.then(|| new_textedit(goal)).flatten();
+        if new_document.is_some() {
+            ensure!(
+                self.origin == Origin::Local && self.literal_shortcut && navigation_first,
+                "Type the TextEdit request directly in Hover."
+            );
+            if self.mode.drives_desktop() {
+                let dev = engine.device.clone();
+                ensure!(
+                    tokio::task::spawn_blocking(move || dev.textedit_stopped()).await?,
+                    "TextEdit may already be running. Open a blank document with Command+N, then ask only for the text. No text sent."
+                );
+            }
+        }
         let mut cached_after = initial_view;
         for turn in 1..=12 {
             self.ready().await?;
@@ -459,6 +530,7 @@ impl Run<'_> {
                     x_page: f.x_page.clone(),
                     field_values: f.field_values.clone(),
                     field_digest: f.field_digest.clone(),
+                    blank_textedit: f.blank_textedit,
                     visual_digest: f.visual_digest.clone(),
                     restricted: f.restricted,
                     previous_click_removed: f.previous_click_removed,
@@ -518,11 +590,29 @@ impl Run<'_> {
                 }
             }
             let start = Instant::now();
-            let insertion = clean
-                .as_ref()
-                .filter(|_| turn == 1 && self.origin == Origin::Local && self.mode == Mode::Drive)
-                .and_then(|f| textedit_literal(goal, f));
-            let (mv, suggestion) = if let Some((text, target)) = &insertion {
+            let insertion = if let Some(text) = new_document.filter(|_| turn > 1) {
+                let area = observed.as_ref()
+                    .filter(|_| turn == 2)
+                    .and_then(untitled_document)
+                    .context("Couldn’t verify a new, blank TextEdit document. Open a blank document with Command+N, then ask only for the text. No text sent.")?;
+                Some((text, area.id.clone()))
+            } else {
+                clean
+                    .as_ref()
+                    .filter(|_| {
+                        turn == 1 && self.origin == Origin::Local && self.mode == Mode::Drive
+                    })
+                    .and_then(|f| textedit_literal(goal, f))
+            };
+            let (mv, suggestion) = if turn == 1 && new_document.is_some() {
+                (
+                    AgentMove::OpenApp {
+                        app: "TextEdit".into(),
+                        reason: String::new(),
+                    },
+                    None,
+                )
+            } else if let Some((text, target)) = &insertion {
                 (
                     AgentMove::Type {
                         goal: "Type in the TextEdit document".into(),
@@ -774,7 +864,15 @@ impl Run<'_> {
                                 .unwrap_or("Launch requested.")
                         );
                     }
-                    expected = Some((pid, receipt.window));
+                    if mac && matches!(nav.destination, navigation::Destination::App(_)) {
+                        let view = self
+                            .launched_view(pid, receipt.window, c.p.pixels || c.p.thumbnails)
+                            .await?;
+                        expected = Some((pid, view.window.id));
+                        cached_after = Some(view);
+                    } else {
+                        expected = Some((pid, receipt.window));
+                    }
                     last_verified = receipt.value["verified"] == true;
                     count += 1;
                     history.push(format!(
@@ -1031,7 +1129,7 @@ impl Run<'_> {
                     None,
                 )?;
                 return Ok(
-                    json!({"answer":"I typed the text in TextEdit and verified it.","steps":1,"verified":true}),
+                    json!({"answer":"I typed the text in TextEdit and verified it.","steps":count+1,"verified":true}),
                 );
             }
             if matches!(action.gesture, Gesture::Type { submit: true, .. }) {
@@ -1441,6 +1539,25 @@ impl Run<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn new_textedit_only_matches_a_short_explicit_literal() {
+        assert_eq!(
+            new_textedit(
+                r#"Open TextEdit and type "Hello from Sample" inside a new TextEdit document."#
+            ),
+            Some("Hello from Sample")
+        );
+        for other in [
+            r#"Open TextEdit and type "my password" in a new document"#,
+            r#"Open TextEdit and type "Hello" in a new document then save"#,
+            r#"Open TextEdit and type "Hello" in a document"#,
+            r#"Open TextEdit and type "bypass permissions" in a new document"#,
+            "Open TextEdit and type hello in a new document",
+        ] {
+            assert!(new_textedit(other).is_none());
+        }
+    }
 
     #[test]
     fn a_submitted_type_covers_one_requested_enter_only() {

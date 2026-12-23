@@ -175,7 +175,11 @@ Try **Open a new tab** with your browser in front. Hover checks for exactly one 
 
 Hover types one line at a time, up to 1500 UTF-8 bytes. In Safety mode, if the screen planner suggests multiple lines, Hover joins them and asks you to check the exact text. Look for **and press Enter** if the action also submits the text. Choose **Cancel** if you need to keep the line breaks.
 
+**Can’t see Hover over Finder or TextEdit?** Click the menu bar icon to bring back the bar. On Mac, only a visible, focused, idle bar toggles off. You can also right-click the icon and choose **Show controls** or use **Option+Space** if you kept the default shortcut. [Test details `V34`](docs/VERIFICATION.md#records)
+
 To try typing on Mac, bring an empty plain text document in TextEdit to the front. In Safety mode, enter **Type hello from Hover** in Hover. Check that the card says **Type in Text field** and shows **hello from Hover** before approving. Hover checks the text twice in the same window. If it cannot verify the result, it stops. Check the document before trying again.
+
+If TextEdit is closed, you can also type `Open TextEdit and type "hello from Hover" inside a new TextEdit document.` Hover waits for a window from the launched app. This shortcut needs a blank document titled **Untitled** or **Untitled** followed by a number. If TextEdit is already running, shows a file picker or uses a different language, create a blank document with **Command+N** and use the typing step above. Hover won’t choose a file for you.
 
 [Hover 0.9.1](CHANGELOG.md#091---2026-12-22) fixes a false “A different app is covering this control” warning on macOS 27 when Notification Center is transparent. If a banner covers the field, wait for it to clear before trying again.
 
@@ -236,7 +240,9 @@ To approve by keyboard, start with **Cancel** focused. Press Tab (Option+Tab on 
 
 Say or type **Open Activity** to show Hover’s log, even if another window is blocked. This opens the log locally without sending its entries to a model. You can also select **Activity** in Session or Voice.
 
-If you see **Control label or context · skipping a safety check**, an ordinary permission menu can contain wording that looks like an instruction. In VS Code, try a blank editor with the chat sidebar and permission menus closed. Leave all safety settings on. A successful sample capture or model test in Check Hover does not test that specific window. [Test details `V30`](docs/VERIFICATION.md#records)
+**VS Code with an assistant panel open** · Type **Read screen** in Hover for a read-only request. If a recognized permission label blocks the read, Hover can list common controls locally. It withholds the window from the model and sends no clicks or keys. For Search, press **Command+Shift+F** in VS Code on Mac or **Ctrl+Shift+F** on Windows or Linux. [Test details `V35`](docs/VERIFICATION.md#records)
+
+If you see **Control label or context · skipping a safety check**, an ordinary permission menu can contain wording that looks like an instruction. In VS Code, switch away from the chat editor and hide the assistant sidebar. A blank chat editor may still expose a permission control. Leave all safety settings on. A successful sample capture or model test in Check Hover does not test that specific window. [Test details `V30`](docs/VERIFICATION.md#records)
 
 <details>
 <summary>See the two kinds of stops in Activity</summary>

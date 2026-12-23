@@ -20,6 +20,7 @@ struct Device {
     page_input: Mutex<Vec<(i32, bool)>>,
     changed_document: bool,
     terminal_in_front: bool,
+    editor_span: bool,
     editor_permission: Option<&'static str>,
     window: TestWindow,
     observations: AtomicUsize,
@@ -27,6 +28,14 @@ struct Device {
     document_reads: AtomicUsize,
     wrong_window: bool,
     expected_launch_window: u32,
+    mac_launch: bool,
+    launch_checks: AtomicUsize,
+    delayed_window: usize,
+    missing_reads: usize,
+    saved_document: bool,
+    existing_editor: bool,
+    unknown_value: bool,
+    switch_on_launch: bool,
     unreadable: bool,
     offline_monitor: bool,
     switched_browser: bool,
@@ -60,6 +69,7 @@ struct Device {
 impl DesktopDriver for Device {
     fn supports(&self) -> reflexdesk::platform::Capabilities {
         reflexdesk::platform::Capabilities {
+            platform: if self.mac_launch { "macos" } else { "fixture" },
             tab_batches: !self.no_tab_adapter,
             ..reflexdesk::platform::Capabilities::everything()
         }
@@ -110,6 +120,12 @@ impl DesktopDriver for Device {
             "Read another app's window while waiting for Grok"
         );
         let read = self.observations.fetch_add(1, SeqCst) + 1;
+        if self.mac_launch
+            && (read <= self.missing_reads
+                || self.launch_checks.load(SeqCst) <= self.delayed_window)
+        {
+            anyhow::bail!("Focus a desktop window first");
+        }
         if self.slides_from.is_some_and(|from| read >= from) {
             self.window.moved.store(true, SeqCst);
         }
@@ -136,15 +152,39 @@ impl DesktopDriver for Device {
         }
         if let Some(label) = self.editor_permission {
             f.window.app = "Visual Studio Code".into();
-            f.targets[0].label = label.into();
+            if self.editor_span {
+                f.spans.push(Span {
+                    text: label.into(),
+                    ..Default::default()
+                });
+            } else {
+                f.targets[0].label = label.into();
+            }
+            f.targets.push(Target {
+                label: "Search".into(),
+                role: "AXButton".into(),
+                rect: Rect {
+                    x: 65.,
+                    y: 90.,
+                    w: 40.,
+                    h: 35.,
+                },
+                ..Default::default()
+            });
             f.targets[0].context = "Private project example".into();
         }
         if self.textedit {
             f.window.app = "TextEdit".into();
+            f.blank_textedit = self.mac_launch && !self.unknown_value && !self.typed.load(SeqCst);
             if self.window.moved.load(SeqCst) {
                 f.window.id += 1;
             }
-            f.window.title = "Fixture.txt".into();
+            f.window.title = if self.mac_launch && !self.saved_document {
+                "Untitled"
+            } else {
+                "Fixture.txt"
+            }
+            .into();
             f.source = "Accessibility (OCR unavailable)".into();
             f.targets = vec![Target {
                 role: "AXTextArea".into(),
@@ -360,6 +400,9 @@ impl DesktopDriver for Device {
         self.closed_tabs.lock().unwrap().push(tab);
         Ok(())
     }
+    fn textedit_stopped(&self) -> bool {
+        !self.existing_editor
+    }
     fn displays(&self, _: bool) -> Result<Vec<Display>> {
         if self.terminal_in_front {
             return Ok((1..=3)
@@ -474,6 +517,14 @@ impl DesktopDriver for Device {
             window: self.expected_launch_window,
             ..Default::default()
         };
+        if self.mac_launch {
+            let check = self.launch_checks.fetch_add(1, SeqCst);
+            info.window = if check < self.delayed_window { 0 } else { 6 };
+            if check > 0 && self.switch_on_launch {
+                info.pid = 99;
+                info.app = "Mail".into();
+            }
+        }
         if let Some(pinned) = expected {
             self.document_reads.fetch_add(1, SeqCst);
             assert!(web && !self.unreadable);
@@ -3864,4 +3915,184 @@ fn chrome_page_words_have_fixed_routes() {
         })
         .collect();
     assert!(missed.is_empty(), "{missed:?}");
+}
+
+#[cfg(target_os = "macos")]
+const OPEN_TEXTEDIT: &str =
+    r#"Open TextEdit and type "hello from Hover" inside a new TextEdit document."#;
+#[cfg(target_os = "macos")]
+fn launch_edit(d: Device) -> Scenario {
+    Scenario::new(
+        Device {
+            mac_launch: true,
+            textedit: true,
+            text_result: Some("hello from Hover"),
+            ..d
+        },
+        vec![],
+        screen(),
+    )
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn cold_textedit_waits_for_the_document_then_types_once() {
+    for mode in [Mode::Yolo, Mode::Drive] {
+        let lab = launch_edit(Device {
+            delayed_window: 1,
+            missing_reads: 1,
+            ..Default::default()
+        });
+        *lab.rt.mode.lock().unwrap() = mode;
+        let job = lab.start(OPEN_TEXTEDIT, Origin::Local);
+        if mode == Mode::Drive {
+            let card = lab.review().await;
+            assert_eq!(card.label, "Type in Text field");
+            assert!(card.details.contains("hello from Hover"));
+            assert_eq!(lab.clicks(), 0);
+            lab.rt.respond(&card.nonce, true).unwrap();
+        }
+        let result = job.await.unwrap().unwrap();
+        assert_eq!(result["verified"], true);
+        assert_eq!(result["steps"], 2);
+        assert_eq!((lab.launches(), lab.clicks()), (1, 1));
+        assert!(lab.d.typed.load(SeqCst));
+        assert!(lab.plan.routing.lock().unwrap().is_empty() && lab.screens().is_empty());
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn cold_textedit_never_types_into_a_different_or_unconfirmed_document() {
+    for origin in [Origin::Voice, Origin::Mcp] {
+        let lab = launch_edit(Device::default());
+        assert!(lab.start(OPEN_TEXTEDIT, origin).await.unwrap().is_err());
+        assert_eq!((lab.launches(), lab.clicks()), (0, 0));
+    }
+    let lab = launch_edit(Device {
+        existing_editor: true,
+        ..Default::default()
+    });
+    assert!(lab.run(OPEN_TEXTEDIT).await.is_err());
+    assert_eq!((lab.launches(), lab.clicks()), (0, 0));
+    for d in [
+        Device {
+            unknown_value: true,
+            ..Default::default()
+        },
+        Device {
+            saved_document: true,
+            ..Default::default()
+        },
+        Device {
+            delayed_window: 1,
+            switch_on_launch: true,
+            ..Default::default()
+        },
+        Device {
+            wrong_window: true,
+            ..Default::default()
+        },
+        Device {
+            window: TestWindow {
+                private_field: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    ] {
+        let lab = launch_edit(d);
+        *lab.rt.mode.lock().unwrap() = Mode::Yolo;
+        assert!(lab.run(OPEN_TEXTEDIT).await.is_err());
+        assert_eq!((lab.launches(), lab.clicks()), (1, 0));
+        assert!(lab.screens().len() <= 1);
+    }
+    let lab = launch_edit(Device {
+        delayed_window: usize::MAX,
+        ..Default::default()
+    });
+    let job = lab.start(OPEN_TEXTEDIT, Origin::Local);
+    for _ in 0..100 {
+        if lab.d.launch_checks.load(SeqCst) > 0 {
+            break;
+        }
+        sleep(Duration::from_millis(5)).await;
+    }
+    lab.rt.stop();
+    assert!(tokio::time::timeout(Duration::from_secs(1), job)
+        .await
+        .unwrap()
+        .unwrap()
+        .is_err());
+    assert_eq!((lab.launches(), lab.clicks()), (1, 0));
+}
+
+#[tokio::test]
+async fn standalone_read_screen_cannot_plan_an_action() {
+    let lab = Scenario::new(Device::default(), vec![], screen());
+    let result = lab.run("Read screen").await.unwrap();
+    assert_eq!(result["answer"], "Sample answer");
+    assert_eq!(lab.plan.window_prompts.lock().unwrap().len(), 1);
+    assert!(lab.plan.routing.lock().unwrap().is_empty());
+    assert_eq!(lab.clicks(), 0);
+}
+
+#[tokio::test]
+async fn editor_read_screen_returns_only_local_control_names_when_blocked() {
+    for in_span in [true, false] {
+        let lab = Scenario::new(
+            Device {
+                editor_permission: Some("Bypass Permissions"),
+                editor_span: in_span,
+                ..Default::default()
+            },
+            vec![],
+            Prefs {
+                pixels: true,
+                ..screen()
+            },
+        );
+        let result = lab.run("Read screen").await.unwrap();
+        let answer = result["answer"].as_str().unwrap();
+        assert!(
+            answer.contains("Search") && answer.contains("local") && answer.contains("blocked")
+        );
+        for private in [
+            "Bypass Permissions",
+            "Private project",
+            "Weekly",
+            "Refresh Metrics",
+        ] {
+            assert!(!result.to_string().contains(private));
+        }
+        assert!(lab.plan.routing.lock().unwrap().is_empty());
+        assert!(lab.plan.window_prompts.lock().unwrap().is_empty());
+        assert!(lab.rt.inspect("Read screen").await.is_err());
+        assert!(lab.run("Click the Search icon").await.is_err());
+        assert_eq!(lab.clicks(), 0);
+        assert!(lab.plan.window_prompts.lock().unwrap().is_empty());
+    }
+    for window in [
+        TestWindow {
+            private_field: true,
+            ..Default::default()
+        },
+        TestWindow {
+            malicious: true,
+            ..Default::default()
+        },
+    ] {
+        let lab = Scenario::new(
+            Device {
+                editor_permission: Some("Bypass Permissions"),
+                window,
+                ..Default::default()
+            },
+            vec![],
+            screen(),
+        );
+        assert!(lab.run("Read screen").await.is_err());
+        assert!(lab.plan.window_prompts.lock().unwrap().is_empty());
+        assert_eq!(lab.clicks(), 0);
+    }
 }

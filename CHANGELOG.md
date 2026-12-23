@@ -2,6 +2,12 @@
 
 All notable changes to Hover are documented here.
 
+## [0.9.12] - 2026-12-23
+
+### Mac controls and screen reads
+- [Mac window handling](https://github.com/promptadvisers/hover/issues/32) brings an unfocused bar forward and gives a launched app time to show its window. The TextEdit example in the README checks for a blank untitled document before typing once.
+- [Read screen in VS Code](https://github.com/promptadvisers/hover/issues/13) now takes a read-only path. For certain permission labels, typing this request gives local guidance while the full read and desktop input stay blocked.
+
 ## [0.9.11] - 2026-12-23
 
 ### Page scrolling and reading in Chrome on Mac

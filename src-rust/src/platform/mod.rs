@@ -388,6 +388,9 @@ pub trait DesktopDriver: Send + Sync + 'static {
     }
     fn permissions_page(&self, kind: &str) -> Result<()>;
     fn observe(&self, pixels: bool) -> Result<Frame>;
+    fn textedit_stopped(&self) -> bool {
+        false
+    }
     fn displays(&self, _list_windows: bool) -> Result<Vec<Display>> {
         anyhow::bail!("Display targeting is available on macOS")
     }

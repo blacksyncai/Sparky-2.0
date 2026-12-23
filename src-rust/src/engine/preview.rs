@@ -63,6 +63,12 @@ pub fn preview(request: &str, context: Context) -> Preview {
             ..fixed("shortcut", "page scroll")
         };
     }
+    if cfg!(target_os = "macos") && agent::new_textedit(request).is_some() {
+        return Preview {
+            reads_screen: true,
+            ..fixed("shortcut", "TextEdit document")
+        };
+    }
     if chrome::named_tab(request).is_some() {
         return Preview {
             reads_screen: true,

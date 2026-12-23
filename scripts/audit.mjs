@@ -1041,7 +1041,7 @@ const run = async (engine) => {
         await page.evaluate(() => {
           lab.beforeChecks = structuredClone(lab.state)
           lab.state.supports = { platform: 'macos', desktop_control: true }
-          lab.state.app_version = '0.9.11'
+          lab.state.app_version = '0.9.12'
           lab.state.prefs.screen = true
           lab.state.prefs.pixels = true
           lab.state.permissions.monitor_allowed = true

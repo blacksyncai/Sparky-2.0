@@ -25,6 +25,7 @@ extern "C" {
     fn rd_open_browser_tab(pid: i32, wid: u32, url: *const c_char) -> bool;
     fn rd_select_browser_tab_for_close(pid: i32, wid: u32, tab: u64) -> bool;
     fn rd_verify_selected_browser_tab(pid: i32, wid: u32, tab: u64) -> bool;
+    fn rd_textedit_stopped() -> bool;
     fn rd_top() -> *mut c_char;
     fn rd_top_on(display: u32) -> *mut c_char;
     fn rd_displays(list_windows: bool) -> *mut c_char;
@@ -106,6 +107,7 @@ struct Tree {
     document: Option<Rect>,
     x_page: XPage,
     values: Vec<String>,
+    blank_textedit: bool,
     targets: Vec<Target>,
     spans: Vec<Span>,
     secure: bool,
@@ -350,6 +352,7 @@ impl Native {
         frame.targets = ax.targets;
         frame.spans = ax.spans;
         frame.field_values = ax.values;
+        frame.blank_textedit = ax.blank_textedit;
         if private_frame(&frame) {
             self.release_capture();
             bail!("Incognito or private window excluded");
@@ -392,6 +395,7 @@ impl Native {
                 frame.targets = retry.targets;
                 frame.spans = retry.spans;
                 frame.field_values = retry.values;
+                frame.blank_textedit = retry.blank_textedit;
             }
         }
         frame.controls_capped = mark == Tree::CAPPED;
@@ -778,6 +782,9 @@ impl DesktopDriver for Native {
     }
     fn observe_display(&self, display: u32, pixels: bool) -> Result<Frame> {
         self.read_window(pixels, Some(display))
+    }
+    fn textedit_stopped(&self) -> bool {
+        unsafe { rd_textedit_stopped() }
     }
     fn displays(&self, list_windows: bool) -> Result<Vec<Display>> {
         decode(unsafe { rd_displays(list_windows) }).context("Could not read the display layout")

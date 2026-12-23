@@ -21,10 +21,35 @@ static void onMain(void (^action)(void)){
 static __weak NSWindow *hoverWidget;
 static _Atomic NSInteger overlayWindowNumber = 0;
 static _Atomic pid_t lastExternalApp = 0;
+// Only configure Hover's controls. The cursor overlay has separate focus rules.
+static void configureWidget(NSWindow *window) {
+    window.hidesOnDeactivate = NO;
+    window.level = MAX(window.level, NSFloatingWindowLevel);
+    window.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces |
+                                NSWindowCollectionBehaviorFullScreenAuxiliary |
+                                NSWindowCollectionBehaviorIgnoresCycle;
+}
+bool rd_widget_can_hide(void *handle) {
+    NSWindow *window = (__bridge NSWindow *)handle;
+    __block bool result = false;
+    onMain(^{
+        result = NSApp.active && window.keyWindow && window.visible && window.onActiveSpace &&
+                 !window.miniaturized && (window.occlusionState & NSWindowOcclusionStateVisible);
+    });
+    return result;
+}
+void rd_reveal_widget(void *handle) {
+    NSWindow *window = (__bridge NSWindow *)handle;
+    onMain(^{
+        configureWidget(window);
+        [window orderFrontRegardless];
+    });
+}
 void rd_track_widget(void *handle) {
     NSWindow *window = (__bridge NSWindow *)handle;
     onMain(^{
         hoverWidget = window;
+        configureWidget(window);
         static dispatch_once_t once;
         dispatch_once(&once, ^{
             NSWorkspace *workspace = NSWorkspace.sharedWorkspace;
@@ -1421,6 +1446,13 @@ int rd_window_private(int pid, double x, double y, double w, double h) {
         return result;
     }
 }
+bool rd_textedit_stopped(void) {
+    @autoreleasepool {
+        NSArray *apps = [NSRunningApplication runningApplicationsWithBundleIdentifier:@"com.apple.TextEdit"];
+        return apps && apps.count == 0;
+    }
+}
+
 char *rd_ax(int pid, double x, double y, double w, double h, const char *expectedPost) {
     @autoreleasepool {
         if (!AXIsProcessTrusted())
@@ -1505,6 +1537,7 @@ char *rd_ax(int pid, double x, double y, double w, double h, const char *expecte
         BOOL secure = NO;
         BOOL changed = NO;
         BOOL dropped = NO;
+        BOOL blankTextEdit = NO;
         CFAbsoluteTime start = CFAbsoluteTimeGetCurrent();
         while (stack.count > 0 && ++count <= 4000 && CFAbsoluteTimeGetCurrent() - start < .7) {
             id obj = stack.lastObject;
@@ -1526,6 +1559,13 @@ char *rd_ax(int pid, double x, double y, double w, double h, const char *expecte
             CGRect r = boundsOf(v[5], v[6]);
             BOOL visible = CGRectIntersectsRect(bounds, r);
             NSString *valText = validText(v[4]);
+            // Missing or whitespace-only values are not evidence of an empty document.
+            if (visible && [role isEqual:@"AXTextArea"] && [v[4] isKindOfClass:NSString.class] &&
+                [v[4] length] == 0 &&
+                [[NSRunningApplication runningApplicationWithProcessIdentifier:pid].bundleIdentifier
+                    isEqual:@"com.apple.TextEdit"]) {
+                blankTextEdit = !browserAddress(attribute((__bridge AXUIElementRef)win, @"AXDocument")).length;
+            }
             // Values are inspected locally for secrets and never enter the model index.
             if (editable && visible && valText.length) {
                 [values addObject:valText];
@@ -1611,6 +1651,7 @@ char *rd_ax(int pid, double x, double y, double w, double h, const char *expecte
                         @"post_engagement":postEngagement},
             @"spans" : spans,
             @"values" : values,
+            @"blank_textedit" : @(blankTextEdit),
             @"secure" : @(secure),
             @"changed" : @(changed),
             // Part of the window was never read.

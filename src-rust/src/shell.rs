@@ -142,6 +142,21 @@ fn dock_control(visible: bool) {
     #[cfg(not(target_os = "macos"))]
     let _ = visible;
 }
+fn widget_in_front(w: &WebviewWindow, require_focus: bool) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = require_focus;
+        extern "C" {
+            fn rd_widget_can_hide(window: *mut std::ffi::c_void) -> bool;
+        }
+        w.ns_window()
+            .is_ok_and(|handle| unsafe { rd_widget_can_hide(handle) })
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        w.is_visible().unwrap_or(false) && (!require_focus || w.is_focused().unwrap_or(false))
+    }
+}
 fn toggle_tile(app: &AppHandle) {
     let Some(w) = app.get_webview_window("widget") else {
         return;
@@ -161,7 +176,7 @@ fn toggle_tile(app: &AppHandle) {
             let s = size.to_logical::<f64>(k);
             s.width <= 48. || s.height == PILL_HEIGHT
         });
-    if w.is_visible().unwrap_or(false) && !collapsed {
+    if !collapsed && widget_in_front(&w, false) {
         let _ = w.hide();
         dock_control(false);
     } else {
@@ -214,6 +229,15 @@ fn show(app: &AppHandle, name: &str, focus: bool) {
         let _ = w.show();
         if focus {
             let _ = w.set_focus();
+            #[cfg(target_os = "macos")]
+            if name == "widget" {
+                extern "C" {
+                    fn rd_reveal_widget(window: *mut std::ffi::c_void);
+                }
+                if let Ok(handle) = w.ns_window() {
+                    unsafe { rd_reveal_widget(handle) };
+                }
+            }
         }
     }
 }
@@ -257,11 +281,7 @@ fn toggle(app: &AppHandle) {
             .ok()
             .zip(w.scale_factor().ok())
             .is_some_and(|(size, scale)| size.to_logical::<f64>(scale).height == PILL_HEIGHT);
-        if !compact
-            && can_hide
-            && w.is_visible().unwrap_or(false)
-            && w.is_focused().unwrap_or(false)
-        {
+        if !compact && can_hide && widget_in_front(&w, true) {
             hide(app, "widget");
         } else {
             reveal_widget(app);
