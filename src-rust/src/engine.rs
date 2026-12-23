@@ -25,6 +25,11 @@ use uuid::Uuid;
 
 // These messages also identify the failed stage in the voice transcript.
 // They describe local evidence only, never what a provider saw.
+pub(crate) const TAB_FOCUS: &str =
+    "No input sent. Bring the intended browser window to the front, then ask again.";
+pub(crate) const TAB_NO_INPUT: &str =
+    "Hover sent no input and did not close a tab. Check the active window.";
+pub(crate) const TAB_UNCONFIRMED: &str = "Input sent once. Hover could not confirm a tab closed. Check the tab strip before trying again.";
 pub(crate) const READ_BLOCK: &str =
     "Screen reading stopped before model access. A local check flagged possible untrusted instructions.";
 pub(crate) const READ_CONTROL_BLOCK: &str =
@@ -3286,6 +3291,30 @@ impl Run<'_> {
             self.via = "Direct · System launcher".into();
             let receipt = self.launch(c, nav, None, 0., true).await?.value;
             return Ok(receipt);
+        }
+        // Never route an ambiguous tab closure from the widget's display.
+        // Inspect the front window locally before sharing a view with the planner.
+        if cfg!(target_os = "macos")
+            && ordered.is_none()
+            && self.mode != Mode::Background
+            && c.p.screen
+            && chrome::current_tab_request(goal)
+        {
+            let front = self
+                .agent_observation(c.p.pixels || c.p.thumbnails, None)
+                .await?;
+            let app = &front.window.app;
+            ensure!(
+                if goal.to_ascii_lowercase().contains("chrome") {
+                    app == "Google Chrome"
+                } else {
+                    crate::navigation::is_browser(app)
+                },
+                "{TAB_FOCUS}"
+            );
+            self.via = c.p.executor();
+            engine.event("desktop", json!({"req_id":self.id,"mode":self.mode}));
+            return self.agent_loop(c, goal, Some(front)).await;
         }
         let read_initial_view = ordered.is_none()
             && self.origin != Origin::Mcp

@@ -1,6 +1,41 @@
 use super::*;
 use std::{collections::BTreeSet, sync::LazyLock};
 
+// This recognizes only single-tab requests. It never authorizes an input.
+// Exact titles and batches retain their own stricter identity checks.
+pub(super) fn current_tab_request(goal: &str) -> bool {
+    static CURRENT: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(concat!(
+            r"(?i)^(?:in (?:google )?chrome,? )?close ",
+            r"(?:(?:this|that|the|my|a) )?(?:(?:current|active|selected) )?",
+            r"(?:(?:(?:google )?chrome|browser) )?tab(?: (?:in|on) (?:google )?chrome)?$"
+        ))
+        .unwrap()
+    });
+    CURRENT.is_match(crate::utterance::core(goal))
+}
+
+// A disappearing button or a positive planner response is not proof that
+// a tab disappeared. Compare twice in the pinned window. Only report count.
+pub(super) fn one_tab_removed(
+    before: &BTreeSet<u64>,
+    mut read: impl FnMut() -> Option<BTreeSet<u64>>,
+) -> bool {
+    for delay in [0, 60, 120, 240, 360] {
+        std::thread::sleep(Duration::from_millis(delay));
+        let Some(now) = read() else { return false };
+        if &now == before {
+            continue;
+        }
+        if now.is_empty() || now.len() + 1 != before.len() || !now.is_subset(before) {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(60));
+        return read().as_ref() == Some(&now);
+    }
+    false
+}
+
 // Accept only a literal title and an explicit browser. Never derive a close
 // target from page text, a planner rewrite, or a saved workflow.
 pub(super) fn named_tab(said: &str) -> Option<&str> {
@@ -178,5 +213,32 @@ impl Run<'_> {
             );
         }
         bail!("Chrome did not verify the tab closure. Check for an unsaved-changes dialog.")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn current_tab_requests_exclude_named_tabs_batches_and_compound_tasks() {
+        for text in [
+            "Can you close this tab?",
+            "Close my current Chrome tab",
+            "Close the active tab in Chrome",
+            "In Google Chrome, close this tab",
+        ] {
+            assert!(current_tab_request(text), "{text}");
+        }
+        for text in [
+            "Close the Example Domain tab in Chrome",
+            "Close those tabs",
+            "Close this tab and open Notes",
+            "Do not close this tab",
+            "How do I close this tab?",
+            "Close this Terminal tab",
+            "Close Chrome",
+        ] {
+            assert!(!current_tab_request(text), "{text}");
+        }
     }
 }

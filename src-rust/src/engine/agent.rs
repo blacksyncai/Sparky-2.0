@@ -5,6 +5,12 @@ use crate::{
 };
 use std::collections::{HashMap, HashSet};
 
+#[derive(Default)]
+pub(super) struct ActionChecks {
+    joined: bool,
+    tabs: Option<std::collections::BTreeSet<u64>>,
+}
+
 pub(super) fn window_pick(choice: &str) -> Pick {
     Pick {
         choice: choice.into(),
@@ -428,6 +434,7 @@ impl Run<'_> {
         let mut moved = 0;
         let current_view = references_current_view(goal);
         let navigation_first = initial_view.is_none() && wants_navigation(goal) && !current_view;
+        let close_tab = chrome::current_tab_request(goal);
         let mut cached_after = initial_view;
         for turn in 1..=12 {
             self.ready().await?;
@@ -613,6 +620,8 @@ impl Run<'_> {
                         !answer.trim().is_empty(),
                         "The model returned an empty reply"
                     );
+                    ensure!(!close_tab || count != 0, "{TAB_NO_INPUT}");
+                    ensure!(!close_tab || last_verified, "{TAB_UNCONFIRMED}");
                     let said = c.k.redactor.display(answer.trim());
                     if count == 0 {
                         ensure!(
@@ -686,6 +695,16 @@ impl Run<'_> {
                     continue;
                 }
                 AgentMove::OpenApp { .. } | AgentMove::OpenUrl { .. } => {
+                    if close_tab {
+                        bail!(
+                            "{}",
+                            if count == 0 {
+                                TAB_NO_INPUT
+                            } else {
+                                TAB_UNCONFIRMED
+                            }
+                        );
+                    }
                     let mut nav = match mv {
                         AgentMove::OpenUrl { url, .. } => {
                             Navigation::web(&url, navigation::requested_browser(goal))
@@ -889,6 +908,23 @@ impl Run<'_> {
                 }
                 prepared => prepared?,
             };
+            // Only the original front Chrome window can supply this evidence.
+            let chrome_close =
+                cfg!(target_os = "macos") && close_tab && f.window.app == "Google Chrome";
+            let before_tabs = if chrome_close && self.mode.drives_desktop() {
+                ensure!(
+                    matches!(&action.gesture, Gesture::Shortcut { key } if key == "close_tab"),
+                    "{TAB_NO_INPUT}"
+                );
+                let (dev, window) = (engine.device.clone(), f.window.clone());
+                let ids = tokio::task::spawn_blocking(move || {
+                    post_tabs::tab_snapshot(dev.as_ref(), &window)
+                })
+                .await?;
+                Some(ids.ok().filter(|s| s.len() > 1).context(TAB_NO_INPUT)?)
+            } else {
+                None
+            };
             f.clocks.decision = elapsed(start);
             // Do not count waits or summaries as actions. Prevent the same input
             // being sent twice, even across cosmetic page changes or new model IDs.
@@ -914,7 +950,17 @@ impl Run<'_> {
             );
             *sent += 1;
             let result = match self
-                .execute_agent_action(c, &mut f, &step, &pick, &action, joined)
+                .execute_agent_action(
+                    c,
+                    &mut f,
+                    &step,
+                    &pick,
+                    &action,
+                    ActionChecks {
+                        joined,
+                        tabs: before_tabs.clone(),
+                    },
+                )
                 .await
             {
                 Err(error) if moved < 3 && error.is::<Moved>() => {
@@ -949,6 +995,31 @@ impl Run<'_> {
                     insertion.as_ref().map(|(text, _)| *text),
                 )
                 .await?;
+            if let Some(ids) = before_tabs {
+                let (dev, window) = (engine.device.clone(), f.window.clone());
+                let (lock, ticket) = (engine.lock.clone(), self.ticket);
+                let confirmed = tokio::task::spawn_blocking(move || {
+                    chrome::one_tab_removed(&ids, || {
+                        if !lock.live(ticket) {
+                            return None;
+                        }
+                        post_tabs::tab_snapshot(dev.as_ref(), &window).ok()
+                    })
+                })
+                .await?;
+                self.ready().await?;
+                ensure!(confirmed, "{TAB_UNCONFIRMED}");
+                let answer = "Chrome shows one fewer tab in the original window.";
+                self.log(
+                    "verified",
+                    answer,
+                    "Checked the remaining tab identities",
+                    None,
+                    None,
+                    None,
+                )?;
+                return Ok(json!({"answer":answer,"steps":1,"closed":1,"verified":true}));
+            }
             if insertion.is_some() {
                 self.log(
                     "complete",
@@ -1099,7 +1170,7 @@ impl Run<'_> {
         s: &Step,
         pick: &Pick,
         action: &Action,
-        joined: bool,
+        ActionChecks { joined, tabs }: ActionChecks,
     ) -> Result<Option<Value>> {
         let engine = self.engine;
         let start = Instant::now();
@@ -1229,6 +1300,8 @@ impl Run<'_> {
                 } else {
                     latest.identity() == f.identity() && (!visual || f.matches_visual(latest))
                 };
+                // Do not replan a close against a newly selected tab.
+                ensure!(tabs.is_none() || same, "{TAB_NO_INPUT}");
                 if !same
                     && verdict == Verdict::Allow
                     && action.target.role != "GrokComposer"
@@ -1248,7 +1321,18 @@ impl Run<'_> {
             action.clone(),
         );
         let start = Instant::now();
-        tokio::task::spawn_blocking(move || dev.dispatch(&latest.window, &a, &lock, t)).await??;
+        tokio::task::spawn_blocking(move || {
+            // Reject a changed tab strip while the approval card was open.
+            if let Some(expected) = tabs {
+                ensure!(
+                    post_tabs::tab_snapshot(dev.as_ref(), &latest.window)
+                        .is_ok_and(|ids| ids == expected),
+                    "{TAB_NO_INPUT}"
+                );
+            }
+            dev.dispatch(&latest.window, &a, &lock, t)
+        })
+        .await??;
         f.clocks.dispatch = elapsed(start);
         Ok(None)
     }

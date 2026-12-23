@@ -111,6 +111,9 @@ test('Screen read receipts distinguish capture, policy and execution failures', 
 
 test('Voice distinguishes an offline listener from a missing grant or a blocked result', () => {
   const event = { type: 'tool', name: 'run_desktop_task', ok: false, error: 'private detail' }
+  assert.match(voiceLine({ ...event, receipt: 'tab_focus' }).text, /bring the intended browser window/i)
+  assert.match(voiceLine({ ...event, receipt: 'tab_no_input' }).text, /did not close a tab/)
+  assert.match(voiceLine({ ...event, receipt: 'tab_unconfirmed' }).text, /could not confirm a tab closed/)
   const offline = voiceLine({ ...event, receipt: 'monitor_offline' })
   assert(offline.access && /input monitor/i.test(offline.text))
   assert(!offline.text.includes(event.error))

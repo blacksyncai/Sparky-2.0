@@ -2,6 +2,12 @@
 
 All notable changes to Hover are documented here.
 
+## [0.9.9] - 2026-12-23
+
+### Check the window before closing a tab
+- On Mac, “Close the current tab in Chrome” stops if another app is in front. “Close this tab” asks for a browser window when a non-browser app is in front.
+- Hover discards a planner’s claim that it closed the current tab if it sent no input. For a current-tab shortcut in Chrome on Mac, Hover checks the tab identities again after approval and requires one stable removal before reporting a change. It leaves the last tab alone.
+
 ## [0.9.8] - 2026-12-22
 
 ### Open Activity after a safety stop

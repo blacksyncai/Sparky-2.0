@@ -157,6 +157,10 @@ To try typing on Mac, bring an empty plain text document in TextEdit to the fron
 
 [Hover 0.9.1](CHANGELOG.md#091---2026-12-22) fixes a false “A different app is covering this control” warning on macOS 27 when Notification Center is transparent. If a banner covers the field, wait for it to clear before trying again.
 
+**Using more than one display?** Ask **What apps are on each display?** to list the visible apps. Reading a window and controlling it are separate steps. If Terminal and Chrome are side by side, bring Chrome to the front before asking Hover to act there. Hover won’t switch away from Terminal to close a browser tab in the background.
+
+On Mac, try **Close the current tab in Chrome** with a disposable tab selected and at least one other tab open. Hover checks the tab strip before sending the shortcut and looks for one fewer tab in the same window twice. If it can't confirm the change, check Chrome before repeating the request. Use a full title to target a specific tab. [Test details V31](docs/VERIFICATION.md#records)
+
 On Mac, bring a Chrome window with 2 to 256 tabs to the front. Try **Close the Example Domain tab in Chrome** with a disposable tab. Use its full title. Hover looks for one match with a visible **Close** button, asks for approval in Safety mode, then checks that every other tab is still there. This built-in command currently requires Chrome’s English **Close** label. It stops if two tabs share the title or if it cannot verify the button. Check for an unsaved-changes dialog before trying again.
 
 For a named button, try **Can you select the Refresh button?** To start in another app, name the app first, as in **Switch to Notes then click New Note**. Hover checks the destination before acting. A question such as **How do I create a note?** asks for an explanation.

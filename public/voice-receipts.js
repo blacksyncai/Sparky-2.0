@@ -67,6 +67,9 @@ const stopMessages = {
   desktop_mode: 'Choose a desktop mode first.',
   desktop_covered: 'Something may cover that control. Move floating windows away and try again.',
   desktop_changed: 'The target changed. Wait for the window to settle and try again.',
+  tab_focus: 'No input sent. Bring the intended browser window to the front, then ask again.',
+  tab_no_input: 'Hover sent no input and did not close a tab. Check the active window.',
+  tab_unconfirmed: 'Input sent once. Hover could not confirm a tab closed. Check the tab strip before trying again.',
   chrome_tab: 'Bring Chrome to the front and name one tab with a visible Close button.',
   chrome_unverified: 'The tab closure was not confirmed. Check Chrome before trying again.',
 }

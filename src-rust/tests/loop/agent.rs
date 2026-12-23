@@ -12,6 +12,7 @@ use std::{collections::VecDeque, sync::Mutex};
 
 #[derive(Default)]
 struct Device {
+    terminal_in_front: bool,
     editor_permission: Option<&'static str>,
     window: TestWindow,
     observations: AtomicUsize,
@@ -99,6 +100,9 @@ impl DesktopDriver for Device {
             self.window.moved.store(true, SeqCst);
         }
         let mut f = self.window.observe(pixels)?;
+        if self.terminal_in_front {
+            f.window.app = "Terminal".into();
+        }
         if let Some(label) = self.editor_permission {
             f.window.app = "Visual Studio Code".into();
             f.targets[0].label = label.into();
@@ -321,6 +325,40 @@ impl DesktopDriver for Device {
         Ok(())
     }
     fn displays(&self, _: bool) -> Result<Vec<Display>> {
+        if self.terminal_in_front {
+            return Ok((1..=3)
+                .map(|id| Display {
+                    id,
+                    name: format!("Screen {id}"),
+                    primary: id == 1,
+                    widget: id == 1,
+                    windows: if id == 1 {
+                        vec![
+                            WindowInfo {
+                                app: "Terminal".into(),
+                                pid: 17,
+                                id: 6,
+                                ..Default::default()
+                            },
+                            WindowInfo {
+                                app: "Google Chrome".into(),
+                                pid: 25,
+                                id: 9,
+                                bounds: Rect {
+                                    x: 1000.,
+                                    y: 0.,
+                                    w: 900.,
+                                    h: 700.,
+                                },
+                                ..Default::default()
+                            },
+                        ]
+                    } else {
+                        vec![]
+                    },
+                })
+                .collect());
+        }
         let count = if self.new_windows.load(SeqCst) {
             1 + self.destinations.lock().unwrap().len()
         } else {
@@ -3241,5 +3279,163 @@ fn activity_is_a_local_destination_only_for_a_standalone_request() {
             ("panel.navigate", "activity"),
             "{goal}"
         );
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn tab_closure_with_terminal_in_front() {
+    for goal in [
+        "Close the current tab in Chrome",
+        "Close this tab",
+        "Close the Example Domain tab in Chrome",
+    ] {
+        let lab = Scenario::new(
+            Device {
+                terminal_in_front: true,
+                ..Default::default()
+            },
+            vec![AgentMove::Done {
+                answer: "I closed the Chrome tab.".into(),
+            }],
+            screen(),
+        );
+        let summary = lab
+            .rt
+            .inspect("What apps are on each display?")
+            .await
+            .unwrap();
+
+        let inventory = summary["answer"].as_str().unwrap();
+        assert!(inventory.contains("Terminal, Google Chrome") && inventory.contains("Screen 3"));
+        for origin in [Origin::Voice, Origin::Local] {
+            let err = lab
+                .rt
+                .run(format!("front-{origin:?}"), goal.into(), origin)
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("to the front"), "{goal}: {err}");
+            assert!(!err.contains("Terminal") && !err.contains("I closed"));
+        }
+        assert!(lab.screens().is_empty() && lab.plan.route_views.lock().unwrap().is_empty());
+        assert_eq!((lab.clicks(), lab.launches()), (0, 0));
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn current_tab_closure_needs_more_than_a_planner_claim_or_changed_button() {
+    for (tabs, action, clicks, ok) in [
+        (vec![vec![1, 2]], false, 0, false),
+        (vec![vec![1]], true, 0, false),
+        (vec![vec![1, 2], vec![1, 2]], true, 1, false),
+        (vec![vec![1, 2], vec![3]], true, 1, false),
+        (vec![vec![1, 2], vec![1], vec![1, 2]], true, 1, false),
+        (vec![vec![1, 2, 3], vec![1]], true, 1, false),
+        (
+            vec![vec![1, 2, 3], vec![1, 2, 3], vec![1, 3], vec![3, 1]],
+            true,
+            1,
+            true,
+        ),
+    ] {
+        // A second read pins the same identities immediately before dispatch.
+        let mut tabs = tabs;
+        if clicks > 0 {
+            tabs.insert(1, tabs[0].clone());
+        }
+        let mut moves = vec![];
+        if action {
+            moves.push(hotkey("close_tab"));
+        }
+        moves.push(AgentMove::Done {
+            answer: "I closed the Chrome tab.".into(),
+        });
+        let lab = Scenario::new(
+            Device {
+                shortcut_tabs: Some(Mutex::new(tabs.into())),
+                ..Default::default()
+            },
+            moves,
+            screen(),
+        );
+        lab.rt.select_mode(Mode::Yolo, false).unwrap();
+        let r = lab
+            .start("Can you close the current tab in Chrome?", Origin::Voice)
+            .await
+            .unwrap();
+        assert_eq!(lab.clicks(), clicks, "{r:?}");
+        assert_eq!(r.is_ok(), ok, "{r:?}");
+        if ok {
+            let response = r.unwrap();
+            assert_eq!(response["verified"], true);
+            assert_eq!(response["closed"], 1);
+            assert!(response["answer"].as_str().unwrap().contains("one fewer"));
+        } else {
+            let err = r.unwrap_err().to_string();
+            assert!(
+                !err.contains("I closed")
+                    && err.contains(if clicks == 0 {
+                        "sent no input"
+                    } else {
+                        "could not confirm"
+                    }),
+                "{err}"
+            );
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn tab_closure_rechecks_identity_and_refuses_unrelated_gestures() {
+    for (proposal, tabs) in [
+        (hotkey("close_tab"), vec![vec![1, 2], vec![2, 3]]),
+        (hotkey("close_tab"), vec![vec![1, 2], vec![1]]),
+        (hotkey("close_tab"), vec![vec![1, 1]]),
+        (hotkey("close_tab"), vec![vec![0, 1]]),
+        (click("Refresh Metrics"), vec![vec![1, 2]]),
+        (hotkey("new_tab"), vec![vec![1, 2]]),
+        (launch(), vec![vec![1, 2]]),
+    ] {
+        let lab = Scenario::new(
+            Device {
+                shortcut_tabs: Some(Mutex::new(tabs.into())),
+                ..Default::default()
+            },
+            vec![proposal],
+            screen(),
+        );
+        lab.rt.select_mode(Mode::Yolo, false).unwrap();
+        let error = lab.run("Close this tab").await.unwrap_err().to_string();
+        assert!(error.contains("sent no input"), "{error}");
+        assert_eq!((lab.clicks(), lab.launches()), (0, 0));
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn tab_closure_safety_card_pins_the_reviewed_strip() {
+    for (approve, ids, expected) in [
+        (false, vec![1, 2], 0),
+        (true, vec![1, 3], 0),
+        (true, vec![1, 2], 1),
+    ] {
+        let lab = Scenario::new(
+            Device {
+                shortcut_tabs: Some(Mutex::new(vec![vec![1, 2], ids, vec![1], vec![1]].into())),
+                ..Default::default()
+            },
+            vec![hotkey("close_tab")],
+            screen(),
+        );
+        let run = lab.start("Close this Chrome tab", Origin::Voice);
+        let card = lab.review().await;
+        assert_eq!(lab.clicks(), 0);
+        lab.rt.respond(&card.nonce, approve).unwrap();
+        let r = run.await.unwrap();
+        assert_eq!(lab.clicks(), expected, "{r:?}");
+        assert_eq!(r.is_ok(), expected == 1, "{r:?}");
     }
 }

@@ -249,6 +249,9 @@ fn access_error(name: &str, error: &anyhow::Error) -> Option<(&'static str, &'st
     }
     if name == "run_desktop_task" {
         let reason = match message.as_str() {
+            crate::engine::TAB_FOCUS => Some(("tab_focus",crate::engine::TAB_FOCUS)),
+            crate::engine::TAB_NO_INPUT => Some(("tab_no_input",crate::engine::TAB_NO_INPUT)),
+            crate::engine::TAB_UNCONFIRMED => Some(("tab_unconfirmed",crate::engine::TAB_UNCONFIRMED)),
             "A different app is covering this control"
             | "Another window of this app is in front"
             | "Move the floating controls away from the target"
@@ -1401,6 +1404,9 @@ mod tests {
                 "desktop_changed",
             ),
             ("Untrusted instructions detected", "desktop_untrusted"),
+            (crate::engine::TAB_FOCUS, "tab_focus"),
+            (crate::engine::TAB_NO_INPUT, "tab_no_input"),
+            (crate::engine::TAB_UNCONFIRMED, "tab_unconfirmed"),
             (
                 "Bring the Chrome window with the named tab to the front.",
                 "chrome_tab",
