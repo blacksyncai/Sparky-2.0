@@ -128,13 +128,14 @@ impl Tree {
             ..Default::default()
         })
     }
-    /// "(partial)" keeps every existing check. The second mark tells a page
+    const CAPPED: &'static str = " (partial) (many controls)";
+    /// "(partial)" keeps target selection conservative. The second mark tells a page
     /// with many controls apart from one that was not read to the end.
     fn mark(&self) -> &'static str {
         if self.partial || self.changed || self.unread {
             " (partial)"
         } else if self.many_controls {
-            " (partial) (many controls)"
+            Self::CAPPED
         } else {
             ""
         }
@@ -393,6 +394,7 @@ impl Native {
                 frame.field_values = retry.values;
             }
         }
+        frame.controls_capped = mark == Tree::CAPPED;
         frame.source.push_str(mark);
         if !frame.restricted && needs_ocr(&frame) && (pixels || frame.x_page.text.is_empty()) {
             match capture(&win, true, share) {
@@ -574,7 +576,7 @@ fn a_failed_read_is_not_an_empty_window_and_many_controls_are_not_a_cut_off_scan
         read(r#"{"many_controls":true}"#).mark(),
         " (partial) (many controls)"
     );
-    for cut in ["partial", "changed"] {
+    for cut in ["partial", "changed", "unread"] {
         let tree = read(&format!(r#"{{"{cut}":true,"many_controls":true}}"#));
         assert_eq!(tree.mark(), " (partial)");
     }

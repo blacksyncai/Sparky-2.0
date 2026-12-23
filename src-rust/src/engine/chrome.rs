@@ -73,6 +73,84 @@ pub(super) fn named_tab(said: &str) -> Option<&str> {
 }
 
 impl Run<'_> {
+    /// A literal scroll targets the window, never a page control. Even when
+    /// Safety needs a card, never delegate a different gesture to a planner.
+    pub(super) async fn chrome_scroll(
+        &mut self,
+        c: &Session<'_>,
+        mut frame: Frame,
+        goal: &str,
+        lines: i32,
+        label: &str,
+    ) -> Result<Value> {
+        self.via = "Direct · Shortcut".into();
+        self.step = 1;
+        ensure!(
+            !frame.restricted && !guard::private_frame(&frame),
+            "Protected window excluded"
+        );
+        self.check_instructions(&frame, false)?;
+        let step = Step::new(goal);
+        let pick = agent::window_pick(if lines < 0 {
+            "scroll_down"
+        } else {
+            "scroll_up"
+        });
+        let mut verdict = guard::judge_direct_scroll(&frame, &step, &pick, self.mode, self.origin);
+        // A page can change while Chrome supplies its controls. One fresh
+        // local read may resolve a partial scan. Never retry a blocked action.
+        if matches!(&verdict, Verdict::Confirm(why) if why == guard::PARTIAL_REVIEW)
+            && !frame.targets.iter().any(|t| t.protected)
+            && frame.field_digest.is_empty()
+        {
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            let fresh = self
+                .agent_observation(false, Some((frame.window.pid, frame.window.id)))
+                .await?;
+            ensure!(
+                fresh.window == frame.window,
+                "Front window changed before shortcut. No input sent."
+            );
+            ensure!(!guard::private_frame(&fresh), "Protected window excluded");
+            frame = fresh;
+            verdict = guard::judge_direct_scroll(&frame, &step, &pick, self.mode, self.origin);
+        }
+        let mut action = Action::resolve(&frame, &step, &pick)?;
+        action.gesture = Gesture::Scroll { lines };
+        action.target.label = action.description();
+        match verdict {
+            Verdict::Allow => {
+                let (dev, lock, ticket) = (
+                    self.engine.device.clone(),
+                    self.engine.lock.clone(),
+                    self.ticket,
+                );
+                platform::validate(&frame, &action, &lock, ticket)?;
+                self.check_drive_mode()?;
+                let win = frame.window;
+                tokio::task::spawn_blocking(move || {
+                    dev.focus(&win)?;
+                    dev.dispatch(&win, &action, &lock, ticket)
+                })
+                .await??;
+            }
+            Verdict::Confirm(_) => {
+                // The usual approval nonce, deadline, fresh observation, physical
+                // takeover and identity checks apply to this exact scroll.
+                if let Some(preview) = self
+                    .execute_agent_action(c, &mut frame, &step, &pick, &action, Default::default())
+                    .await?
+                {
+                    return Ok(preview);
+                }
+            }
+            Verdict::Block(reason) => bail!("{reason}"),
+            _ => bail!("No clear action was identified. No input sent."),
+        }
+        self.log("unverified", label, "Direct procedure", None, None, None)?;
+        Ok(json!({"answer":label,"message":label,"verified":false}))
+    }
+
     pub(super) async fn close_chrome_tab(&mut self, c: &Session<'_>, title: &str) -> Result<Value> {
         ensure!(
             self.origin != Origin::Mcp,

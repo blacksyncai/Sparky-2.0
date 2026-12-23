@@ -124,6 +124,15 @@ To click or type in other apps on macOS, open **Desktop setup** from the mode me
 
 **Desktop control stopped after approval?** An approval card covers one action. Both Safety and YOLO need a working input monitor so you can interrupt Hover. If Desktop setup stays on **Reconnecting input**, fully quit and reopen the same copy of Hover. To isolate a voice issue, try typing **Scroll down** with a regular, scrollable page in front and check Activity.
 
+**Chrome asks for approval on every scroll?** On Mac, check **Connections > Check Hover > Desktop control**. If it says **Accessibility available**, leave that permission alone. Bring Chrome forward and type **Scroll down** in Hover. Safety can handle a full list of controls locally when the window scan finished. If the card says **Hover read only part of this window**, wait for the page to settle and try again. **Approve once** covers just that scroll. Sensitive windows and connected clients have separate review rules. [Test details V32](docs/VERIFICATION.md#records)
+
+<details>
+<summary>See a scroll approval for an incomplete window scan</summary>
+
+![Hover asks to scroll six lines in Chrome because it could read only part of the window.](docs/img/scroll-review.png)
+
+</details>
+
 > **Running from source?** Grant the permissions to the terminal that launched Hover. A [bundled app](#build-and-package) gets its own permissions.
 
 <details>

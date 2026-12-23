@@ -1041,7 +1041,7 @@ const run = async (engine) => {
         await page.evaluate(() => {
           lab.beforeChecks = structuredClone(lab.state)
           lab.state.supports = { platform: 'macos', desktop_control: true }
-          lab.state.app_version = '0.9.7'
+          lab.state.app_version = '0.9.10'
           lab.state.prefs.screen = true
           lab.state.prefs.pixels = true
           lab.state.permissions.monitor_allowed = true
@@ -1050,7 +1050,19 @@ const run = async (engine) => {
         })
         await action('check-hover')
         await page.waitForSelector('#check-hover[open]')
-        assert.match(await page.innerText('#result-access'), /offline/)
+        assert.match(await page.innerText('#result-access'), /Accessibility available.*offline/)
+        for (const [accessibility, monitor, monitor_allowed, expected] of [
+          [false, true, true, /Allow Accessibility/],
+          [true, false, false, /Accessibility available.*Allow Input Monitoring/],
+          [true, true, true, /Accessibility available.*running/],
+          [true, false, true, /Accessibility available.*offline/],
+        ]) {
+          await page.evaluate((p) => {
+            Object.assign(lab.state.permissions, p)
+            lab.fire('settings', lab.state)
+          }, { accessibility, monitor, monitor_allowed })
+          assert.match(await page.innerText('#result-access'), expected)
+        }
         await page.evaluate(() => document.querySelector('[data-check=vision]').click())
         assert.equal((await calls('check_hover')).length, 0)
         await click('[data-check=text]')
@@ -2779,6 +2791,16 @@ const run = async (engine) => {
         assert.equal((await calls('review')).length, 2)
         await page.keyboard.press('Space')
         assert.deepEqual((await calls('review')).at(-1).data, { nonce: 'keyboard', allow: true })
+        await page.evaluate(() => lab.fire('review', {
+          ...lab.card, nonce: 'scroll', label: 'Scroll 6 lines down', context: 'Google Chrome',
+          details: 'Scroll 6 lines down\nGoogle Chrome',
+          reason: 'Hover read only part of this window. Check the action.', probability: 0,
+        }))
+        assert.match(await page.innerText('#reason'), /only part of this window/)
+        assert(await page.locator('#reason').evaluate(el => el.scrollHeight <= el.clientHeight + 1))
+        await snap('scroll-review')
+        await page.keyboard.press('Escape')
+        assert.deepEqual((await calls('review')).at(-1).data, { nonce: 'scroll', allow: false })
         checks.push(name + ' confirm trusted pointer and keyboard input, cancel and nonce')
       } else {
         await page.evaluate(() => lab.fire('focus_target', lab.step))

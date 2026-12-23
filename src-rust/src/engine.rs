@@ -340,6 +340,8 @@ struct Run<'a> {
     workflow_steps: Vec<WorkflowStep>,
     workflow_uncertain: bool,
     workflow_parent: Option<String>,
+    /// The original request matched a shortcut without a rewrite or replay.
+    literal_shortcut: bool,
     /// Windows that existed just before the last input.
     known_windows: Vec<u64>,
 }
@@ -2287,6 +2289,11 @@ impl Runtime {
             workflow_steps: Vec::new(),
             workflow_uncertain: false,
             workflow_parent: None,
+            literal_shortcut: first_look.route == "shortcut"
+                && typed == goal
+                && resumed.is_none()
+                && direct.is_none()
+                && selected_workflow.is_none(),
             known_windows: Vec::new(),
         };
         let ctx = Session {
@@ -3075,6 +3082,15 @@ impl Run<'_> {
                             ) || crate::navigation::is_browser(&frame.window.app)),
                         "Front window changed before shortcut. No input sent."
                     );
+                    if cfg!(target_os = "macos")
+                        && self.literal_shortcut
+                        && frame.window.app == "Google Chrome"
+                        && c.p.screen
+                    {
+                        if let crate::controls::DirectShortcut::Scroll { lines, label } = shortcut {
+                            return self.chrome_scroll(c, frame, goal, lines, label).await;
+                        }
+                    }
                     if !frame.restricted && !guard::private_frame(&frame) {
                         self.check_instructions(&frame, false)?;
                         let target = Target {

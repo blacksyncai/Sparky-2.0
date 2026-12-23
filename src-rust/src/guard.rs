@@ -373,6 +373,44 @@ pub fn judge_with(
     after: bool,
     client_yolo: bool,
 ) -> Verdict {
+    assess(
+        f,
+        s,
+        p,
+        mode,
+        origin,
+        after,
+        Request::Planned { client_yolo },
+    )
+}
+
+enum Request {
+    Planned { client_yolo: bool },
+    Shortcut,
+}
+
+/// Only the local shortcut parser can select this path. A planner, a saved
+/// action or a connected client cannot grant itself a scroll exemption.
+pub(crate) fn judge_direct_scroll(
+    f: &Frame,
+    s: &Step,
+    p: &Pick,
+    mode: Mode,
+    origin: Origin,
+) -> Verdict {
+    assess(f, s, p, mode, origin, false, Request::Shortcut)
+}
+
+pub(crate) const PARTIAL_REVIEW: &str = "Hover read only part of this window. Check the action.";
+fn assess(
+    f: &Frame,
+    s: &Step,
+    p: &Pick,
+    mode: Mode,
+    origin: Origin,
+    after: bool,
+    request: Request,
+) -> Verdict {
     use Verdict::*;
     if f.restricted || private_frame(f) {
         return Block("Private window".into());
@@ -445,11 +483,31 @@ pub fn judge_with(
     if danger(&local) || danger(&s.goal) || s.text.as_deref().is_some_and(danger) {
         return Confirm("Money, access, data or an external change".into());
     }
+    let client_yolo = matches!(request, Request::Planned { client_yolo: true });
     if origin == Origin::Mcp && !(client_yolo && mode == Mode::Yolo) {
         return Confirm("Request from a connected client".into());
     }
     if f.source.contains("(partial)") {
-        return Confirm("Incomplete accessibility scan".into());
+        // A completed Mac tree can fill all 240 target slots. Excess controls
+        // remain in the text checked above. A window scroll uses no button ID.
+        // Unread, changed and truncated trees never carry this native marker.
+        let window_scroll = f.controls_capped
+            && cfg!(target_os = "macos")
+            && f.window.app == "Google Chrome"
+            && matches!(request, Request::Shortcut)
+            && matches!(origin, Origin::Local | Origin::Voice)
+            && matches!(action.gesture, Gesture::Scroll { .. })
+            && !f.targets.iter().any(|t| t.protected);
+        if !window_scroll {
+            return Confirm(
+                if f.controls_capped {
+                    "Too many controls to list. Check the action."
+                } else {
+                    PARTIAL_REVIEW
+                }
+                .into(),
+            );
+        }
     }
     match &action.gesture {
         Gesture::OpenUrl { url } => {

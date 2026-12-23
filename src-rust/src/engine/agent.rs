@@ -463,6 +463,7 @@ impl Run<'_> {
                     restricted: f.restricted,
                     previous_click_removed: f.previous_click_removed,
                     browser_alert: f.browser_alert,
+                    controls_capped: f.controls_capped,
                     jpeg: if c.p.pixels {
                         f.jpeg.clone()
                     } else {

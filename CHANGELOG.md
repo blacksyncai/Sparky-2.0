@@ -2,6 +2,12 @@
 
 All notable changes to Hover are documented here.
 
+## [0.9.10] - 2026-12-23
+
+### Chrome scrolling on Mac
+- [Repeated scroll approvals](https://github.com/promptadvisers/hover/issues/31) can occur even with Accessibility granted. For a direct request like “Scroll down”, Hover now handles a full list of controls locally and rechecks an incomplete scan once when safe. If it still can't read the whole window, Safety asks for one approval. Sensitive windows and connected clients keep their existing review rules.
+- Check Hover shows when Accessibility is available even if Input Monitoring needs attention. The approval card now explains when Hover could only read part of the window.
+
 ## [0.9.9] - 2026-12-23
 
 ### Check the window before closing a tab

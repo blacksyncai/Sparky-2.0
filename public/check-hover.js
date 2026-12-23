@@ -126,8 +126,8 @@ export function setupChecks({ current, send, panel, refresh, notify }) {
           : p.monitor
             ? 'Accessibility available · Input listener running'
             : p.monitor_allowed
-              ? 'Input access granted. Listener offline. Restart Hover.'
-              : 'Allow Input Monitoring for Hover.',
+              ? 'Accessibility available · Input listener offline. Restart Hover.'
+              : 'Accessibility available · Allow Input Monitoring for Hover.',
       enabled,
     )
     if (!sample) delete checks.capture

@@ -127,6 +127,10 @@ pub struct Frame {
     /// Local provenance for a recent matching Browser Guard alert.
     #[serde(skip)]
     pub browser_alert: bool,
+    /// Native macOS completed the scan but stored excess controls as text.
+    /// A serialized frame must never be able to assert this.
+    #[serde(skip)]
+    pub controls_capped: bool,
 }
 impl Frame {
     pub fn index(&mut self) -> Result<()> {

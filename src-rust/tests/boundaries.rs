@@ -1775,3 +1775,33 @@ fn nested_mac_rows_cannot_mask_a_unique_button_or_resolve_real_duplicates() {
     f.targets[1].role = "AXButton".into();
     assert!(decision::options_for(&f, &step).is_err());
 }
+
+#[test]
+fn capped_controls_do_not_relax_model_or_connected_client_reviews() {
+    let mut dense = frame("Inbox");
+    dense.window.app = "Google Chrome".into();
+    dense.source = "Accessibility (partial) (many controls)".into();
+    dense.controls_capped = true;
+    let step = Step::new("Scroll down");
+    let scroll = Pick {
+        choice: "scroll_down".into(),
+        ..pick()
+    };
+    for origin in [Origin::Local, Origin::Voice, Origin::Mcp] {
+        for choice in [&scroll, &pick()] {
+            assert!(matches!(
+                judge(&dense, &step, choice, Mode::Drive, origin, false),
+                Verdict::Confirm(_)
+            ));
+        }
+    }
+    assert!(matches!(
+        judge_with(&dense, &step, &scroll, Mode::Yolo, Origin::Mcp, false, true),
+        Verdict::Confirm(_)
+    ));
+    let mut serialized = serde_json::to_value(&dense).unwrap();
+    assert!(serialized.get("controls_capped").is_none());
+    serialized["controls_capped"] = true.into();
+    let supplied: Frame = serde_json::from_value(serialized).unwrap();
+    assert!(!supplied.controls_capped);
+}
