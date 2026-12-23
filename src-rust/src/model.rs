@@ -640,6 +640,13 @@ pub enum Gesture {
     Scroll {
         lines: i32,
     },
+    /// One locally requested wheel event. Never accepted from a serialized action.
+    #[cfg(target_os = "macos")]
+    #[serde(skip)]
+    ScrollPixels {
+        pixels: i32,
+        read: bool,
+    },
     Type {
         text: String,
         #[serde(default)]
@@ -791,6 +798,13 @@ impl Action {
                 lines.unsigned_abs(),
                 if *lines > 0 { "up" } else { "down" }
             ),
+            #[cfg(target_os = "macos")]
+            Gesture::ScrollPixels { pixels, read } => format!(
+                "Scroll {} px {}{}",
+                pixels.unsigned_abs(),
+                if *pixels > 0 { "up" } else { "down" },
+                if *read { " and read both views" } else { "" },
+            ),
             Gesture::Drag { to } => {
                 let (x, y) = to.center();
                 format!("Drag {name} to ({x:.0}, {y:.0})")
@@ -805,6 +819,17 @@ impl Action {
         let name = &self.target.label;
         match &self.gesture {
             Gesture::Click => name.clone(),
+            #[cfg(target_os = "macos")]
+            Gesture::ScrollPixels { pixels, read } => {
+                let direction = if *pixels > 0 { "up" } else { "down" };
+                if *read {
+                    format!("Scroll {direction} and read both views")
+                } else if pixels.unsigned_abs() == 30_000 {
+                    format!("Long scroll {direction}")
+                } else {
+                    format!("Scroll one page {direction}")
+                }
+            }
             Gesture::Double => format!("Double click {name}"),
             Gesture::Type { submit, .. } => {
                 let suffix = if *submit { " and press Enter" } else { "" };

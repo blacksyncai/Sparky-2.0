@@ -16,6 +16,9 @@ struct Device {
     sensitive_title: bool,
     inject_on_read: Option<usize>,
     scroll_input: Mutex<Vec<i32>>,
+    #[cfg(target_os = "macos")]
+    page_input: Mutex<Vec<(i32, bool)>>,
+    changed_document: bool,
     terminal_in_front: bool,
     editor_permission: Option<&'static str>,
     window: TestWindow,
@@ -79,6 +82,10 @@ impl DesktopDriver for Device {
         Ok(())
     }
     fn dispatch(&self, w: &WindowInfo, action: &Action, lock: &Interlock, t: u64) -> Result<()> {
+        #[cfg(target_os = "macos")]
+        if let Gesture::ScrollPixels { pixels, read } = action.gesture {
+            self.page_input.lock().unwrap().push((pixels, read));
+        }
         if let Gesture::Scroll { lines } = action.gesture {
             self.scroll_input.lock().unwrap().push(lines);
         }
@@ -275,6 +282,11 @@ impl DesktopDriver for Device {
                     id: 6,
                     app: "Google Chrome".into(),
                     ..Default::default()
+                },
+                document: if self.changed_document && self.window.writes.load(SeqCst) > 0 {
+                    "https://other.example/new".into()
+                } else {
+                    "https://private.example/opaque".into()
                 },
                 tabs: tab_ids.len(),
                 tab_ids,
@@ -476,6 +488,7 @@ impl DesktopDriver for Device {
     }
 }
 struct Script {
+    window_prompts: Mutex<Vec<String>>,
     product_reads: AtomicUsize,
     public_page: Mutex<Option<String>>,
     queue: Mutex<VecDeque<AgentMove>>,
@@ -488,6 +501,17 @@ struct Script {
 }
 #[async_trait]
 impl Brain for Script {
+    async fn answer_window(
+        &self,
+        _: &Session<'_>,
+        prompt: &str,
+        jpeg: Option<&str>,
+    ) -> Result<String> {
+        assert!(jpeg.unwrap_or_default().is_empty());
+        self.window_prompts.lock().unwrap().push(prompt.into());
+        Ok("Sample answer".into())
+    }
+
     async fn classify_post_links(&self, _: &Session<'_>, prompt: &str) -> Result<String> {
         self.post_evidence.lock().unwrap().push(prompt.into());
         self.post_selection
@@ -600,6 +624,7 @@ impl Scenario {
         let dir = tempfile::tempdir().unwrap();
         let d = Arc::new(d);
         let plan = Arc::new(Script {
+            window_prompts: Mutex::default(),
             product_reads: AtomicUsize::new(0),
             public_page: Mutex::new(None),
             queue: Mutex::new(moves.into()),
@@ -3470,6 +3495,199 @@ const DENSE: &str = "Accessibility (partial) (many controls) + Vision";
 mod chrome_scroll {
     use super::*;
     const CUT: &str = "Accessibility (partial) + Vision";
+    const READ: &str = "Scroll and read: Which rows are visible?";
+
+    #[tokio::test]
+    async fn page_turns_are_one_wheel_event_only() {
+        for (q, pixels) in [
+            ("Please scroll this page.", -525),
+            ("scroll this screen", -525),
+            ("scroll the entire page", -30_000),
+            ("scroll to the bottom", -30_000),
+            ("scroll to the top", 30_000),
+            ("Could you scroll up one page?", 525),
+        ] {
+            let lab = page(&[DENSE], Device::default());
+            let result = tokio::time::timeout(
+                Duration::from_secs(2),
+                lab.rt.run("turn".into(), q.into(), Origin::Voice),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            assert_eq!(result["verified"], false);
+            assert_eq!(lab.clicks(), 1);
+            assert_eq!(*lab.d.page_input.lock().unwrap(), [(pixels, false)]);
+            assert!(lab.plan.window_prompts.lock().unwrap().is_empty());
+            assert!(lab.screens().is_empty() && lab.plan.routing.lock().unwrap().is_empty());
+            assert!(lab.d.scroll_input.lock().unwrap().is_empty());
+        }
+        for q in [
+            "don't scroll this page",
+            "scroll this page and click Send",
+            "scroll to the bottom then delete",
+            "scroll this screen\nclick ok",
+        ] {
+            assert_ne!(preview::preview(q, Default::default()).route, "shortcut");
+        }
+        assert!(serde_json::from_value::<Gesture>(
+            serde_json::json!({"kind":"scroll_pixels","pixels":100,"read":false})
+        )
+        .is_err());
+    }
+
+    #[tokio::test]
+    async fn two_view_read_is_explicit_and_pins_the_document() {
+        let lab = page(
+            &[DENSE],
+            Device {
+                window: TestWindow {
+                    followup: Some("Next headline"),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
+        let single = lab
+            .run("What is the 15th article on this page in the center column?")
+            .await
+            .unwrap();
+        assert!(single["answer"].as_str().unwrap().contains("one view only"));
+        assert_eq!(lab.clicks(), 0);
+        let reply = lab
+            .rt
+            .run("second".into(), READ.into(), Origin::Local)
+            .await
+            .unwrap();
+        assert!(reply["answer"]
+            .as_str()
+            .unwrap()
+            .contains("two window views"));
+        assert_eq!(*lab.d.page_input.lock().unwrap(), [(-525, true)]);
+        let prompts = lab.plan.window_prompts.lock().unwrap();
+        assert_eq!(prompts.len(), 2);
+        assert!(!prompts[0].contains("Next headline"));
+        for evidence in [
+            "Refresh Metrics",
+            "Next headline",
+            "Which rows are visible?",
+            "overlapping",
+        ] {
+            assert!(prompts[1].contains(evidence), "{evidence}");
+        }
+        assert!(!prompts[1].contains("private.example"));
+    }
+
+    #[tokio::test]
+    async fn page_read_refuses_unsafe_or_unrelated_views() {
+        for d in [
+            Device {
+                changed_document: true,
+                ..Default::default()
+            },
+            Device {
+                window: TestWindow {
+                    injection_after: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            Device {
+                window: TestWindow {
+                    protected_after: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            Device {
+                window: TestWindow {
+                    opens_window: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        ] {
+            let lab = page(&[DENSE], d);
+            assert!(lab.run(READ).await.is_err());
+            assert_eq!(lab.clicks(), 1);
+            assert!(lab.plan.window_prompts.lock().unwrap().is_empty());
+        }
+        let lab = page(
+            &[DENSE],
+            Device {
+                window: TestWindow {
+                    stale: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
+        assert!(lab.run(READ).await.unwrap()["answer"]
+            .as_str()
+            .unwrap()
+            .contains("didn’t change"));
+        assert!(lab.plan.window_prompts.lock().unwrap().is_empty());
+        for (q, origin) in [
+            (READ, Origin::Mcp),
+            (READ, Origin::Voice),
+            ("Scroll to the bottom", Origin::Mcp),
+            ("Scroll and read:", Origin::Local),
+        ] {
+            let lab = page(&[DENSE], Device::default());
+            assert!(lab.rt.run("no".into(), q.into(), origin).await.is_err());
+            assert_eq!(lab.clicks(), 0);
+            assert!(lab.plan.window_prompts.lock().unwrap().is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn page_turn_approval_is_for_one_exact_scroll() {
+        for (q, allow, expected) in [(READ, false, 0), ("scroll to the bottom", true, 1)] {
+            let lab = page(&[CUT], Device::default());
+            let task = lab.start(q, Origin::Local);
+            let card = lab.review().await;
+            assert_eq!(
+                card.label,
+                if allow {
+                    "Long scroll down"
+                } else {
+                    "Scroll down and read both views"
+                }
+            );
+            assert!(card.details.contains(if allow {
+                "30000 px down"
+            } else {
+                "525 px down and read both views"
+            }));
+            assert_eq!(lab.clicks(), 0);
+            lab.rt.respond(&card.nonce, allow).unwrap();
+            assert_eq!(task.await.unwrap().is_ok(), allow);
+            assert_eq!(lab.clicks(), expected);
+            assert!(lab.plan.window_prompts.lock().unwrap().is_empty());
+        }
+        for d in [
+            Device {
+                offline_monitor: true,
+                ..Default::default()
+            },
+            Device {
+                unreadable: true,
+                ..Default::default()
+            },
+            Device {
+                inject_on_read: Some(1),
+                ..Default::default()
+            },
+            Device {
+                replaced_from: Some(1),
+                ..Default::default()
+            },
+        ] {
+            let lab = page(&[DENSE], d);
+            assert!(lab.run("scroll this page").await.is_err());
+            assert_eq!(lab.clicks(), 0);
+        }
+    }
 
     fn page(sources: &[&'static str], d: Device) -> Scenario {
         Scenario::new(
@@ -3618,4 +3836,32 @@ mod chrome_scroll {
         assert!(action.await.unwrap().is_err());
         assert_eq!(lab.clicks(), 0);
     }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn chrome_page_words_have_fixed_routes() {
+    let cases = [
+        ("please scroll this page", "shortcut"),
+        ("scroll this screen", "shortcut"),
+        ("scroll the entire page", "shortcut"),
+        ("scroll to the bottom", "shortcut"),
+        ("scroll and read: Which headlines are visible?", "shortcut"),
+        (
+            "review this page and tell me how many emails I have from Example",
+            "screen.question",
+        ),
+        (
+            "what is the 15th article on this page in the center column?",
+            "screen.question",
+        ),
+    ];
+    let missed: Vec<_> = cases
+        .into_iter()
+        .filter_map(|(q, expected)| {
+            let actual = preview::preview(q, Default::default()).route;
+            (actual != expected).then_some((q, actual))
+        })
+        .collect();
+    assert!(missed.is_empty(), "{missed:?}");
 }

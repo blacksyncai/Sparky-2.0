@@ -2306,8 +2306,9 @@ static bool post(CGEventRef e) {
 }
 bool rd_mouse(int kind, double x, double y, int count) {
     CGEventType events[] = {kCGEventLeftMouseDown, kCGEventLeftMouseUp, kCGEventLeftMouseDragged};
-    if (kind == 3) {
-        CGEventRef e = CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitLine, 1, count);
+    if (kind == 3 || kind == 4) {
+        CGScrollEventUnit unit = kind == 4 ? kCGScrollEventUnitPixel : kCGScrollEventUnitLine;
+        CGEventRef e = CGEventCreateScrollWheelEvent(NULL, unit, 1, count);
         if (e)
             CGEventSetLocation(e, CGPointMake(x, y));
         return post(e);

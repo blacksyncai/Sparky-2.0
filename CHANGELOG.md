@@ -2,6 +2,12 @@
 
 All notable changes to Hover are documented here.
 
+## [0.9.11] - 2026-12-23
+
+### Page scrolling and reading in Chrome on Mac
+- [Page scroll requests](https://github.com/promptadvisers/hover/issues/31#issuecomment-8004467620) like “Please scroll this page” and “Scroll this screen” now send one page-sized wheel event. “Scroll to the bottom” sends a single long scroll and leaves the endpoint unconfirmed. The existing safety checks still apply.
+- Type `Scroll and read: Which headlines are visible?` to compare text from two views in the same Chrome window. Ordinary screen questions stay read-only. Hover labels the scope of count and position answers so a partial view is easier to spot.
+
 ## [0.9.10] - 2026-12-23
 
 ### Chrome scrolling on Mac

@@ -80,7 +80,7 @@ impl Run<'_> {
         c: &Session<'_>,
         mut frame: Frame,
         goal: &str,
-        lines: i32,
+        gesture: Gesture,
         label: &str,
     ) -> Result<Value> {
         self.via = "Direct · Shortcut".into();
@@ -91,11 +91,13 @@ impl Run<'_> {
         );
         self.check_instructions(&frame, false)?;
         let step = Step::new(goal);
-        let pick = agent::window_pick(if lines < 0 {
-            "scroll_down"
-        } else {
-            "scroll_up"
-        });
+        let down = match gesture {
+            Gesture::Scroll { lines } => lines < 0,
+            #[cfg(target_os = "macos")]
+            Gesture::ScrollPixels { pixels, .. } => pixels < 0,
+            _ => bail!("Expected a scroll"),
+        };
+        let pick = agent::window_pick(if down { "scroll_down" } else { "scroll_up" });
         let mut verdict = guard::judge_direct_scroll(&frame, &step, &pick, self.mode, self.origin);
         // A page can change while Chrome supplies its controls. One fresh
         // local read may resolve a partial scan. Never retry a blocked action.
@@ -116,7 +118,7 @@ impl Run<'_> {
             verdict = guard::judge_direct_scroll(&frame, &step, &pick, self.mode, self.origin);
         }
         let mut action = Action::resolve(&frame, &step, &pick)?;
-        action.gesture = Gesture::Scroll { lines };
+        action.gesture = gesture;
         action.target.label = action.description();
         match verdict {
             Verdict::Allow => {

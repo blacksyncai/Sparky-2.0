@@ -1275,6 +1275,13 @@ impl DesktopDriver for Native {
                 click(2)?;
             }
             Gesture::Scroll { lines } => mouse(3, x, y, *lines)?,
+            Gesture::ScrollPixels { pixels, .. } => {
+                ensure!(
+                    win.app == "Google Chrome" && (1..=30_000).contains(&pixels.unsigned_abs()),
+                    "Invalid page scroll"
+                );
+                mouse(4, x, y, *pixels)?;
+            }
             Gesture::Drag { to } => {
                 let (a, b) = to.center();
                 ensure!(

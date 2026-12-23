@@ -1041,7 +1041,7 @@ const run = async (engine) => {
         await page.evaluate(() => {
           lab.beforeChecks = structuredClone(lab.state)
           lab.state.supports = { platform: 'macos', desktop_control: true }
-          lab.state.app_version = '0.9.10'
+          lab.state.app_version = '0.9.11'
           lab.state.prefs.screen = true
           lab.state.prefs.pixels = true
           lab.state.permissions.monitor_allowed = true
@@ -2801,6 +2801,16 @@ const run = async (engine) => {
         await snap('scroll-review')
         await page.keyboard.press('Escape')
         assert.deepEqual((await calls('review')).at(-1).data, { nonce: 'scroll', allow: false })
+        await page.evaluate(() => lab.fire('review', {
+          ...lab.card, nonce: 'read-scroll', label: 'Scroll down and read both views', context: 'Google Chrome',
+          details: 'Scroll 525 px down and read both views\nGoogle Chrome',
+          reason: 'Hover read only part of this window. Check the action.', probability: 0,
+        }))
+        assert.match(await page.innerText('#action-title'), /read both views/)
+        assert(await page.locator('#action-title').evaluate(el => el.scrollWidth <= el.clientWidth + 1))
+        await snap('scroll-read')
+        await page.keyboard.press('Escape')
+        assert.deepEqual((await calls('review')).at(-1).data, { nonce: 'read-scroll', allow: false })
         checks.push(name + ' confirm trusted pointer and keyboard input, cancel and nonce')
       } else {
         await page.evaluate(() => lab.fire('focus_target', lab.step))

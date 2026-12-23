@@ -126,10 +126,23 @@ To click or type in other apps on macOS, open **Desktop setup** from the mode me
 
 **Chrome asks for approval on every scroll?** On Mac, check **Connections > Check Hover > Desktop control**. If it says **Accessibility available**, leave that permission alone. Bring Chrome forward and type **Scroll down** in Hover. Safety can handle a full list of controls locally when the window scan finished. If the card says **Hover read only part of this window**, wait for the page to settle and try again. **Approve once** covers just that scroll. Sensitive windows and connected clients have separate review rules. [Test details V32](docs/VERIFICATION.md#records)
 
+**Reading a longer page in Chrome on Mac** · [Test details](docs/VERIFICATION.md#records) `V33`
+
+| With Chrome in front | What Hover does |
+| --- | --- |
+| **Scroll down** | Requests a small six-line scroll. |
+| **Scroll this page** or **Scroll this screen** | Sends one scroll about three quarters of a view down. **Scroll up one page** goes back up. |
+| **Scroll to the bottom** or **Scroll to the top** | Sends one long scroll. Check the result on long pages, nested panels and feeds that load more items. |
+| Type **Scroll and read: Which headlines are visible?** in Hover | Reads the current view, scrolls once, then asks your execution model about both views using redacted text only. This requires screen sharing and desktop control. |
+
+An ordinary screen question reads one view without moving the page. Switching to YOLO changes approvals, not how much the model sees. Two views can overlap or miss rows. For a complete count, use the page’s filter and look for an explicit results total. If Hover can’t match the window and page address across the two reads, it withholds both views from the model.
+
 <details>
 <summary>See a scroll approval for an incomplete window scan</summary>
 
 ![Hover asks to scroll six lines in Chrome because it could read only part of the window.](docs/img/scroll-review.png)
+
+![The approval names both the scroll and the two views to read.](docs/img/scroll-read.png)
 
 </details>
 

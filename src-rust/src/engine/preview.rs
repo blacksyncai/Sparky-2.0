@@ -56,6 +56,13 @@ pub fn preview(request: &str, context: Context) -> Preview {
             );
         }
     }
+    #[cfg(target_os = "macos")]
+    if page::request(request).is_some() {
+        return Preview {
+            reads_screen: true,
+            ..fixed("shortcut", "page scroll")
+        };
+    }
     if chrome::named_tab(request).is_some() {
         return Preview {
             reads_screen: true,
