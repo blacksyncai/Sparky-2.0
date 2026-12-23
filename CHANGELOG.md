@@ -2,6 +2,12 @@
 
 All notable changes to Hover are documented here.
 
+## [0.9.8] - 2026-12-22
+
+### Open Activity after a safety stop
+- [Open Activity](https://github.com/promptadvisers/hover/issues/13#issuecomment-7975831087) goes straight to Hover’s log from typing or voice. A blocked window no longer has to be read again to show the log. Hover sends no log entries to the voice service.
+- When a control appears to suggest skipping a safety check, Activity and the voice screen reader now point you to permission controls. Hover still blocks the affected read or action.
+
 ## [0.9.7] - 2026-12-22
 
 ### Check Hover

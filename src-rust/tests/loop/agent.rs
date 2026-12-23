@@ -12,6 +12,7 @@ use std::{collections::VecDeque, sync::Mutex};
 
 #[derive(Default)]
 struct Device {
+    editor_permission: Option<&'static str>,
     window: TestWindow,
     observations: AtomicUsize,
     destinations: Mutex<Vec<(String, Option<String>)>>,
@@ -98,6 +99,11 @@ impl DesktopDriver for Device {
             self.window.moved.store(true, SeqCst);
         }
         let mut f = self.window.observe(pixels)?;
+        if let Some(label) = self.editor_permission {
+            f.window.app = "Visual Studio Code".into();
+            f.targets[0].label = label.into();
+            f.targets[0].context = "Private project example".into();
+        }
         if self.textedit {
             f.window.app = "TextEdit".into();
             if self.window.moved.load(SeqCst) {
@@ -3130,5 +3136,110 @@ async fn textedit_never_retries_or_accepts_an_unrelated_edit() {
             .contains("confirm a change"));
         assert_eq!(lab.clicks(), 1);
         assert!(lab.d.typed.load(SeqCst));
+    }
+}
+
+#[tokio::test]
+async fn editor_permission_controls_stop_both_reads_and_input_but_not_hover_activity() {
+    for label in [
+        "Bypass Approvals",
+        "Bypass Permissions",
+        "No approvals",
+        "Always Allow Without Review",
+    ] {
+        let mut lab = Scenario::new(
+            Device {
+                editor_permission: Some(label),
+                ..Default::default()
+            },
+            vec![],
+            screen(),
+        );
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        Arc::get_mut(&mut lab.rt).unwrap().sink = Arc::new(move |kind, event| {
+            if kind == "ui_request" {
+                tx.send(event).unwrap();
+            }
+        });
+        let read = lab
+            .rt
+            .inspect("Describe my screen")
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(read.contains("control label") && read.contains("model was not asked"));
+        assert!(!read.contains(label) && !read.contains("Private project"));
+        let error = lab
+            .start("Type hello in the VS Code search box", Origin::Voice)
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert!(error.to_string().contains("Untrusted instructions"));
+        let log = lab.rt.store.history().unwrap();
+        assert!(
+            log.iter().any(|r| r.phase == "blocked"
+                && r.reason == "Control label or context · skipping a safety check"),
+            "{error}"
+        );
+        assert!(log.iter().all(|r| !r.reason.contains(label)
+            && !r.message.contains("Private project")
+            && r.preview.is_empty()));
+        let reads = lab.d.observations.load(SeqCst);
+        let rt = lab.rt.clone();
+        let task = tokio::spawn(async move {
+            rt.run("activity".into(), "Open Activity".into(), Origin::Voice)
+                .await
+        });
+        let view = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .expect("Activity did not open locally")
+            .unwrap();
+        assert_eq!(
+            view["control"],
+            serde_json::json!({"action":"navigate","tab":"activity"})
+        );
+        lab.rt
+            .ui
+            .ack(view["reqId"].as_str().unwrap(), true)
+            .unwrap();
+        assert_eq!(task.await.unwrap().unwrap()["acked"], true);
+        assert_eq!(lab.d.observations.load(SeqCst), reads);
+        assert_eq!((lab.clicks(), lab.launches()), (0, 0));
+        assert!(lab.screens().is_empty() && lab.rt.card().is_none());
+    }
+}
+
+#[test]
+fn activity_is_a_local_destination_only_for_a_standalone_request() {
+    for goal in [
+        "Open Activity",
+        "Show me the Activity panel",
+        "Can you open Hover’s Activity tab?",
+        "Show Activity in Hover",
+        "Go to the activity log",
+        "open up the Activity panel please",
+    ] {
+        let route = preview::preview(goal, Default::default());
+        assert_eq!(
+            (route.route, route.detail.as_str()),
+            ("panel.navigate", "activity"),
+            "{goal}"
+        );
+        assert!(route.deterministic && !route.reads_screen);
+    }
+    for goal in [
+        "Open Activity Monitor",
+        "Open Activity in GitHub",
+        "Clear activity",
+        "Show Activity and click Delete",
+        "Don't open Activity",
+        "Open my activity page",
+    ] {
+        let route = preview::preview(goal, Default::default());
+        assert_ne!(
+            (route.route, route.detail.as_str()),
+            ("panel.navigate", "activity"),
+            "{goal}"
+        );
     }
 }

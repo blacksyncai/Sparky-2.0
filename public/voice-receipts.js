@@ -53,6 +53,7 @@ const stopMessages = {
   window_loading: 'The window is still loading. Try again in a moment.',
   screen_capture_failed: 'Could not capture the window. Bring it forward and check Screen Recording.',
   screen_read_blocked: 'Local safety check flagged possible instructions. The model was not asked.',
+  screen_read_control: 'A control label or its context suggested skipping a safety check. The model was not asked. Check visible permission controls.',
   screen_read_browser: 'A recent Browser Guard alert stopped the screen read before model access.',
   screen_model_image: 'Window image obtained. No usable answer from the execution model.',
   screen_model_no_image: 'Window read without a usable image. No usable answer from the execution model.',

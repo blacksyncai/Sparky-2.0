@@ -40,6 +40,7 @@ pub(crate) fn instructions(native: bool) -> String {
         "Act on requests using the available tools as needed. Use run_desktop_task for desktop actions and follow-ups, including opening apps, browsing and shopping. ",
         "When the caller asks to open, use, or ask a named website or browser service, send the full request including the destination to run_desktop_task. Pass names exactly as heard, even if they look misspelled. Use research_with_firecrawl for unqualified web research. ",
         "Hover keeps track of verified desktop changes within the call. Forward follow-ups about those results to run_desktop_task. Hover can use that context to resolve references such as 'it' and 'them'. ",
+        "To show Hover's Activity log, use control_app_ui with tab activity if available, otherwise pass Open Activity to run_desktop_task. ",
         "Send requests to save, list or use a workflow to run_desktop_task. ",
         "Pass through the full goal, constraints, references to earlier actions and display wording. Your screen means the display with the Hover widget. ",
         "A request to open several links, results or headlines means the page already on screen unless the caller names another site. A request to change how an image looks means adjusting the current Studio image, not generating a new one. ",
@@ -147,6 +148,11 @@ const STOP_REASONS: &[StopReason] = &[
         "screen_read_blocked",
         crate::engine::READ_BLOCK,
         &[crate::engine::READ_BLOCK],
+    ),
+    (
+        "screen_read_control",
+        crate::engine::READ_CONTROL_BLOCK,
+        &[crate::engine::READ_CONTROL_BLOCK],
     ),
     (
         "screen_read_browser",
@@ -1421,6 +1427,7 @@ mod tests {
                 "screen_capture_failed",
             ),
             (crate::engine::READ_BLOCK, "screen_read_blocked"),
+            (crate::engine::READ_CONTROL_BLOCK, "screen_read_control"),
             (crate::engine::READ_BROWSER_BLOCK, "screen_read_browser"),
             (crate::engine::READ_MODEL_IMAGE, "screen_model_image"),
             (crate::engine::READ_MODEL_NO_IMAGE, "screen_model_no_image"),
@@ -2079,6 +2086,11 @@ mod tests {
                 .as_array()
                 .unwrap();
             assert_eq!(tools.len(), TOOLS.len() + 3);
+            assert!(tools.iter().any(|t| t["name"] == "control_app_ui"
+                && t["parameters"]["properties"]["tab"]["enum"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!("activity"))));
             assert!(tools.iter().all(|t| t["behavior"] == "BLOCKING"));
             assert!(tools.iter().all(|t| t["name"] != "approve"));
         }
@@ -2089,6 +2101,38 @@ mod tests {
         voice: Voice,
         events: mpsc::UnboundedReceiver<Value>,
     }
+    #[tokio::test]
+    async fn native_voice_activity_waits_for_the_console_and_returns_no_log_contents() {
+        let mut lab = AudioLab::new();
+        let (session, _rx) = lab.connected();
+        let task = lab.voice.tool(
+            &lab.runtime,
+            &session,
+            "activity",
+            "control_app_ui",
+            json!({"tab":"activity"}),
+        );
+        tokio::pin!(task);
+        let view = tokio::select! {
+            done=&mut task=>panic!("Unexpected early result: {done:?}"),
+            request=lab.events.recv()=>request.unwrap(),
+        };
+        assert_eq!(
+            view["control"],
+            json!({"action":"navigate","tab":"activity"})
+        );
+        lab.runtime
+            .ui
+            .ack(view["reqId"].as_str().unwrap(), true)
+            .unwrap();
+        let answer = task.await.unwrap();
+        assert_eq!(
+            answer,
+            json!({"reqId":view["reqId"],"acked":true,"message":"Panel opened"})
+        );
+        lab.voice.close();
+    }
+
     impl AudioLab {
         fn new() -> Self {
             let temp = tempfile::tempdir().unwrap();

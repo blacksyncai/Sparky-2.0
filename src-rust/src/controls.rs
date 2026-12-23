@@ -25,7 +25,8 @@ pub enum Control {
     PrepareImage { prompt: String, size: String },
     LoadImage { url: String, prompt: String },
 }
-pub const TABS: [&str; 7] = [
+pub const TABS: [&str; 8] = [
+    "activity",
     "session",
     "research",
     "studio",
@@ -251,6 +252,21 @@ impl Control {
         let raw = command(input);
         let lower = raw.to_lowercase();
         let q = lower.as_str();
+        // The Activity log belongs to Hover even when another app is
+        // blocking screen reads. Never match Activity Monitor or a compound task.
+        static ACTIVITY: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(concat!(
+                r"^(?:open(?: up)?|show(?: me)?|go to|switch to) ",
+                r"(?:the |your )?(?:hover(?:['’]s)? )?activity",
+                r"(?: log)?(?: tab| panel)?(?: in hover)?$"
+            ))
+            .unwrap()
+        });
+        if ACTIVITY.is_match(crate::utterance::tail(q)) {
+            return Some(Self::Navigate {
+                tab: "activity".into(),
+            });
+        }
         for prefix in ["open up ", "open ", "show ", "go to ", "switch to "] {
             if let Some(tab) = q.strip_prefix(prefix) {
                 let tab = tab

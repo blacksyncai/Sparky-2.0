@@ -750,6 +750,11 @@ const run = async (engine) => {
             assert.equal(await page.locator('#voice-tool-list .voice-tool').count(), 1)
             assert(await page.isVisible('#voice-tool-list [data-tab="research"]'))
             await snap('voice-workspace-live')
+            await emit('ui_request', { reqId: 'voice-activity', control: { action: 'navigate', tab: 'activity' } })
+            assert(await page.isVisible('#session[data-view="voice"] #actions'))
+            assert(await page.isHidden('#speech'))
+            assert.deepEqual((await calls('ui_ack')).at(-1).data, { reqId: 'voice-activity', acked: true })
+            await click('[data-log="speech"]')
             await meters(0, 0)
             await checkLevels(false, false)
             await page.setViewportSize({ width: 940, height: 660 })
@@ -966,6 +971,22 @@ const run = async (engine) => {
         assert(await page.locator('.entry.selected .phase.blocked').isVisible())
         assert(await page.isHidden('.telemetry'))
         await snap('blocked-after-input')
+        await page.evaluate(() => lab.fire('step', {
+          ...lab.step, req_id: 'guard-control', sequence: 1, phase: 'blocked', pick: null, clocks: {},
+          message: 'Untrusted instructions detected', reason: 'Control label or context · skipping a safety check',
+        }))
+        await emit('run_error', {
+          req_id: 'guard-control',
+          message: 'Untrusted instructions detected. See the blocked step in Activity before continuing.',
+        })
+        await click('[data-log="history"]')
+        await tab('research')
+        await emit('ui_request', { reqId: 'local-activity', control: { action: 'navigate', tab: 'activity' } })
+        assert.deepEqual((await calls('ui_ack')).at(-1).data, { reqId: 'local-activity', acked: true })
+        assert(await page.isVisible('#session[data-view="session"] #actions'))
+        assert.match(await reason.innerText(), /permission menus and chat panels/)
+        assert(await reason.evaluate((el) => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight + 1))
+        await snap('activity-control')
         // Select the earlier timed step again for the detail and replay checks.
         await page.locator('.entry').filter({ hasText: 'Mark all threads read' }).first().click()
         assert(await page.isVisible('.telemetry'))

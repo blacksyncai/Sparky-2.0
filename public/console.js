@@ -252,7 +252,11 @@ export function consoleUI(ctx) {
   function stepSummary(e) {
     const repeated =
       e.message?.toLowerCase() === e.phase || (visibleError === e.req_id && e.phase === 'stopped')
-    return [repeated ? '' : e.phase, e.reason].filter(Boolean).join(' · ')
+    const summary = [repeated ? '' : e.phase, e.reason].filter(Boolean).join(' · ')
+    if (e.phase === 'blocked' && e.message === 'Untrusted instructions detected' &&
+        e.reason === 'Control label or context · skipping a safety check')
+      return summary + '. Check permission menus and chat panels. Keep safety checks on.'
+    return summary
   }
   function showList() {
     activity()
@@ -769,7 +773,17 @@ export function consoleUI(ctx) {
     if (handled.size > 300) handled.delete(handled.values().next().value)
     let acked = false
     try {
-      if (c.action === 'navigate') {
+      if (c.action === 'navigate' && c.tab === 'activity') {
+        // Switch the local log without leaving an active call or reading another window.
+        if (!onConversation()) tab('session')
+        stopReplay()
+        $('.starters').hidden = true
+        $('.timeline').hidden = false
+        chooseLog('actions')
+        $('#actions').scrollTop = 0
+        $('[data-log="actions"]').scrollIntoView({ block: 'nearest' })
+        acked = onConversation() && log === 'actions' && !$('#actions').hidden
+      } else if (c.action === 'navigate') {
         tab(c.tab)
         acked = active === c.tab
       } else {

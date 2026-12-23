@@ -102,6 +102,7 @@ test('Screen read receipts distinguish capture, policy and execution failures', 
   const why = (receipt) => voiceLine({ type: 'tool', name: 'inspect_screen', ok: false, receipt }).text
   assert.match(why('screen_capture_failed'), /Could not capture/)
   assert.match(why('screen_read_blocked'), /model was not asked/)
+  assert.match(why('screen_read_control'), /control label.*model was not asked/)
   assert.match(why('screen_read_browser'), /Browser Guard/)
   assert.match(why('screen_model_image'), /image obtained.*execution model/)
   assert.match(why('screen_model_no_image'), /without a usable image/)

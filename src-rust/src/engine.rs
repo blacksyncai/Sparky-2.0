@@ -27,6 +27,8 @@ use uuid::Uuid;
 // They describe local evidence only, never what a provider saw.
 pub(crate) const READ_BLOCK: &str =
     "Screen reading stopped before model access. A local check flagged possible untrusted instructions.";
+pub(crate) const READ_CONTROL_BLOCK: &str =
+    "A control label or its context suggested skipping a safety check. The model was not asked. Check visible permission controls.";
 pub(crate) const READ_BROWSER_BLOCK: &str =
     "Screen reading stopped before model access because of a recent Browser Guard alert.";
 pub(crate) const READ_MODEL_IMAGE: &str =
@@ -1832,7 +1834,13 @@ impl Runtime {
             "Protected window excluded"
         );
         ensure!(!f.browser_alert, "{}", READ_BROWSER_BLOCK);
-        ensure!(guard::injection_region(&f).is_none(), "{}", READ_BLOCK);
+        if let Some((_, source, kind)) = guard::injection_finding(&f) {
+            // Report only the category, never the matched words or app name.
+            if source == "Control label or context" && kind == "skipping a safety check" {
+                bail!("{READ_CONTROL_BLOCK}");
+            }
+            bail!("{READ_BLOCK}");
+        }
         // A capture stream can stop normally after a snapshot. Even with
         // images requested, the platform may only return window text. A
         // locally obtained image can still be withheld by redaction.

@@ -208,8 +208,14 @@ To approve by keyboard, start with **Cancel** focused. Press Tab (Option+Tab on 
 
 **If Hover flags untrusted instructions**, look at the blocked step in Activity. A local match shows where it was found and the kind of instruction, without quoting the screen. A model warning does not identify an exact phrase. Browser Guard can flag a matching tab for 90 seconds. If you see **Input sent. Verification blocked**, check the result before trying again. A tab may already have closed. Keep the safety checks on.
 
+Say or type **Open Activity** to show Hover’s log, even if another window is blocked. This opens the log locally without sending its entries to a model. You can also select **Activity** in Session or Voice.
+
+If you see **Control label or context · skipping a safety check**, an ordinary permission menu can contain wording that looks like an instruction. In VS Code, try a blank editor with the chat sidebar and permission menus closed. Leave all safety settings on. A successful sample capture or model test in Check Hover does not test that specific window. [Test details `V30`](docs/VERIFICATION.md#records)
+
 <details>
-<summary>See a blocked verification in Activity</summary>
+<summary>See the two kinds of stops in Activity</summary>
+
+![Activity identifies a possible instruction in a control before any input and suggests checking permission menus and chat panels.](docs/img/activity-control.png)
 
 ![Hover shows that input was sent and flags a possible system or developer instruction in a control label or its context.](docs/img/blocked-after-input.png)
 
