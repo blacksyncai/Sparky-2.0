@@ -137,6 +137,102 @@ pub fn matches_typed_prefix(value: &[u16], text: &str, sent: usize) -> bool {
     value.len() == sent && value.iter().copied().eq(text.encode_utf16().take(sent))
 }
 
+/// A writable, keyboard-focusable UIA Document control owned by the foreground
+/// window process. Typing into it still goes through Safety review.
+pub fn writable_document(pid: u32, owner: i32, read_only: Option<bool>, focusable: bool) -> bool {
+    pid != 0 && u32::try_from(owner) == Ok(pid) && read_only == Some(false) && focusable
+}
+
+/// Match result for typing into a blank or existing Notepad document.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeltaMatch {
+    Unchanged,
+    At(usize),
+}
+
+/// Verify that typing `sent` UTF-16 units of `text` into a Notepad document
+/// that started with `initial` produced `value` at one consistent insertion
+/// offset, with no external edits or focus drift.
+pub fn matches_typed_delta(
+    initial: &[u16],
+    value: &[u16],
+    text: &str,
+    sent: usize,
+    locked_offset: Option<usize>,
+) -> Option<DeltaMatch> {
+    if sent == 0 {
+        return (value == initial).then_some(DeltaMatch::Unchanged);
+    }
+    let inserted: Vec<u16> = text.encode_utf16().take(sent).collect();
+    if inserted.len() != sent || value.len() != initial.len() + sent {
+        return None;
+    }
+    let fits = |k: usize| {
+        k <= initial.len()
+            && value[..k] == initial[..k]
+            && value[k..k + sent] == inserted[..]
+            && value[k + sent..] == initial[k..]
+    };
+    if let Some(k) = locked_offset {
+        return fits(k).then_some(DeltaMatch::At(k));
+    }
+    if fits(initial.len()) {
+        return Some(DeltaMatch::At(initial.len()));
+    }
+    (0..initial.len()).find(|&k| fits(k)).map(DeltaMatch::At)
+}
+
+/// Convert a Windows HWND handle value into `LaunchInfo.window`.
+pub fn launch_window_id(hwnd: u64) -> u32 {
+    u32::try_from(hwnd).unwrap_or(0)
+}
+
+/// Whether a window found behind Hover may be reported as the launched target
+/// before Hover yields focus to it. Never report a background app while a
+/// different external application holds foreground focus.
+pub fn launch_candidate_visible(
+    fg_is_target: bool,
+    fg_is_own: bool,
+    target_minimized: bool,
+) -> bool {
+    fg_is_target || (fg_is_own && !target_minimized)
+}
+
+/// Only keep retrying `SetForegroundWindow` while foreground is transitioning
+/// (null) or still belongs to Hover. If another user app took focus, stop.
+pub fn retry_focus_on_foreground(fg_is_target: bool, fg_is_own: bool, fg_is_null: bool) -> bool {
+    !fg_is_target && (fg_is_own || fg_is_null)
+}
+
+/// Keyboard-only gestures follow keyboard focus and must not be blocked by
+/// Hover's bar or a small popup overlapping the center of the window.
+pub fn needs_pointer(gesture: &crate::model::Gesture) -> bool {
+    !matches!(
+        gesture,
+        crate::model::Gesture::Enter | crate::model::Gesture::Shortcut { .. }
+    )
+}
+
+/// Convert Hover's 3-tier logical scroll units (small=2, normal=6, large=12)
+/// into calibrated Win32 `MOUSEEVENTF_WHEEL` deltas (120 = 1 wheel notch).
+pub fn scroll_wheel_delta(lines: i32) -> i32 {
+    if lines == 0 {
+        return 0;
+    }
+    let sign = lines.signum();
+    let mag = lines.unsigned_abs();
+    let delta = if mag <= 2 {
+        120
+    } else if mag <= 6 {
+        360
+    } else if mag <= 12 {
+        720
+    } else {
+        (mag.min(24) as i32) * 60
+    };
+    sign * delta
+}
+
 /// `MOUSEEVENTF` down and up flags for the button that clicks. Input is sent
 /// as a physical button, so a swapped mouse clicks with the right one.
 pub fn primary_button(swapped: bool) -> (u32, u32) {

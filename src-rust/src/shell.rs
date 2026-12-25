@@ -803,7 +803,7 @@ fn display_event(app: &AppHandle, kind: &str, payload: Value) {
             ) {
                 let phase = payload["phase"].as_str().unwrap_or("");
                 if phase != "preview" || payload["mode"] == "guide" {
-                    if matches!(phase, "target" | "review" | "preview") {
+                    if matches!(phase, "target" | "review" | "preview" | "point") {
                         let _ = uncover(app, rect);
                     }
                     if position(app, &w, rect, false).is_ok() {
@@ -813,7 +813,7 @@ fn display_event(app: &AppHandle, kind: &str, payload: Value) {
                             app,
                             match phase {
                                 "review" => 46000,
-                                "blocked" | "preview" => 4700,
+                                "blocked" | "preview" | "point" => 4700,
                                 _ => 850,
                             },
                         );

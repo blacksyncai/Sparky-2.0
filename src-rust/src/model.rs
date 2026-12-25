@@ -10,6 +10,35 @@ pub fn elapsed(t: Instant) -> f64 {
 pub fn short(s: &str, n: usize) -> String {
     s.chars().take(n).collect()
 }
+/// A window title without a leading activity spinner or unread counter such as
+/// `(3) Inbox` or `Inbox (12+) - Mail`. Mid-title numbers like `report (2).pdf`
+/// stay intact because they can distinguish different documents.
+pub fn steady_title(title: &str) -> String {
+    fn after_count(s: &str) -> Option<&str> {
+        let tail = s.strip_prefix('(')?;
+        let digits = tail.bytes().take_while(u8::is_ascii_digit).count();
+        (1..=6).contains(&digits).then_some(())?;
+        let rest = &tail[digits..];
+        let rest = rest.strip_prefix('+').unwrap_or(rest);
+        rest.strip_prefix(") ")
+    }
+    let text = title.trim().trim_start_matches(|c: char| {
+        c.is_whitespace()
+            || matches!(
+                c,
+                '\u{2800}'..='\u{28ff}'
+                    | '\u{2720}'..='\u{274b}'
+                    | '\u{25a0}'..='\u{25ff}'
+                    | '·'
+                    | '•'
+                    | '*'
+            )
+    });
+    if let Some(rest) = text.strip_prefix("Inbox ").and_then(after_count) {
+        return format!("Inbox {}", rest.trim_start());
+    }
+    after_count(text).unwrap_or(text).trim().into()
+}
 pub fn signature(v: impl Serialize) -> String {
     format!(
         "{:x}",
@@ -216,10 +245,18 @@ impl Frame {
     pub fn identity(&self) -> String {
         self.frame_digest(false)
     }
-    /// Only normalize standalone elapsed-time spans. Keep every target,
-    /// position, label, field, page and other span in the fingerprint.
+    /// Only normalize standalone elapsed-time spans and leading unread-count or
+    /// activity-spinner prefixes in window titles. Keep every target, position,
+    /// label, field, page and other span in the fingerprint.
     pub(crate) fn content_identity(&self) -> String {
         self.frame_digest(true)
+    }
+    /// Prefer the visible document pane over the full window frame so scrolls
+    /// land inside scrollable content rather than headers or sidebars.
+    pub fn scroll_rect(&self) -> Rect {
+        self.document
+            .filter(|r| r.valid() && self.window.bounds.contains(r.center()))
+            .unwrap_or(self.window.bounds)
     }
     fn frame_digest(&self, elapsed: bool) -> String {
         static TIMER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
@@ -239,7 +276,12 @@ impl Frame {
         h.update(self.window.id.to_le_bytes());
         h.update(self.window.pid.to_le_bytes());
         feed_str(&mut h, &self.window.app);
-        feed_str(&mut h, &self.window.title);
+        let title = if elapsed {
+            steady_title(&self.window.title)
+        } else {
+            self.window.title.clone()
+        };
+        feed_str(&mut h, &title);
         feed_rect(&mut h, &self.window.bounds);
         h.update((self.targets.len() as u64).to_le_bytes());
         for t in &self.targets {
@@ -374,6 +416,8 @@ pub enum ClickBinding {
 pub struct Step {
     #[serde(skip)]
     pub click: Option<ClickBinding>,
+    #[serde(skip)]
+    pub scroll_lines: Option<i32>,
     pub goal: String,
     pub text: Option<String>,
     pub submit: bool,
@@ -736,16 +780,25 @@ impl Action {
                 "The model replaced a specific gesture with a different action"
             );
         }
+        let scroll_rect = f.scroll_rect();
         let mut target = Target {
-            rect: f.window.bounds,
+            rect: if matches!(p.choice.as_str(), "scroll_down" | "scroll_up") {
+                scroll_rect
+            } else {
+                f.window.bounds
+            },
             role: "window".into(),
             label: p.choice.replace('_', " "),
             id: p.choice.clone(),
             ..Default::default()
         };
         let gesture = match p.choice.as_str() {
-            "scroll_down" => Gesture::Scroll { lines: -6 },
-            "scroll_up" => Gesture::Scroll { lines: 6 },
+            "scroll_down" => Gesture::Scroll {
+                lines: s.scroll_lines.map(|n| -n.abs()).unwrap_or(-6),
+            },
+            "scroll_up" => Gesture::Scroll {
+                lines: s.scroll_lines.map(|n| n.abs()).unwrap_or(6),
+            },
             "press_enter" => Gesture::Enter,
             id => {
                 target = f

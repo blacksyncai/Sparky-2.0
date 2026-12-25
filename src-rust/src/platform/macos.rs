@@ -241,6 +241,32 @@ fn needs_pointer(gesture: &Gesture) -> bool {
     !matches!(gesture, Gesture::Enter | Gesture::Shortcut { .. })
 }
 
+/// Convert Hover's 3-tier logical scroll units (small=2, normal=6, large=12)
+/// into viewport-scaled pixel travel so macOS Retina displays move meaningfully
+/// instead of a ~60px raw line wheel tick.
+fn calibrated_scroll_pixels(lines: i32, viewport_h: f64) -> i32 {
+    if lines == 0 {
+        return 0;
+    }
+    let sign = lines.signum();
+    let h = if viewport_h.is_finite() && viewport_h >= 120. {
+        viewport_h
+    } else {
+        800.
+    };
+    let mag = lines.unsigned_abs();
+    let px = if mag <= 2 {
+        (h * 0.14).round().clamp(80., 160.) as i32
+    } else if mag <= 6 {
+        (h * 0.45).round().clamp(280., 480.) as i32
+    } else if mag <= 12 {
+        (h * 0.80).round().clamp(520., 960.) as i32
+    } else {
+        ((mag as f64) * 70.).round().clamp(520., 30_000.) as i32
+    };
+    sign * px
+}
+
 #[derive(Default)]
 pub struct Native;
 impl Native {
@@ -461,20 +487,7 @@ fn shield_verdict(answer: i32) -> Result<()> {
 /// the first and mail or chat pages update the second during a scan. A number
 /// anywhere else can name a different document, such as "report (2)".
 fn steady_title(title: &str) -> String {
-    fn after_count(s: &str) -> Option<&str> {
-        let tail = s.strip_prefix('(')?;
-        let digits = tail.bytes().take_while(u8::is_ascii_digit).count();
-        (1..=6).contains(&digits).then_some(())?;
-        tail[digits..].strip_prefix(") ")
-    }
-    let text = title.trim().trim_start_matches(|c: char| {
-        c.is_whitespace()
-            || matches!(c, '\u{2800}'..='\u{28ff}' | '\u{2720}'..='\u{274b}' | '\u{25a0}'..='\u{25ff}' | '·' | '•' | '*')
-    });
-    if let Some(rest) = text.strip_prefix("Inbox ").and_then(after_count) {
-        return format!("Inbox {}", rest.trim_start());
-    }
-    after_count(text).unwrap_or(text).trim().into()
+    crate::model::steady_title(title)
 }
 /// The same window showing the same page. Only a counter or an activity symbol
 /// in its title may differ.
@@ -1357,10 +1370,13 @@ impl DesktopDriver for Native {
                 thread::sleep(Duration::from_millis(20));
                 click(2)?;
             }
-            Gesture::Scroll { lines } => mouse(3, x, y, *lines)?,
+            Gesture::Scroll { lines } => {
+                let pixels = calibrated_scroll_pixels(*lines, action.target.rect.h);
+                mouse(4, x, y, pixels)?
+            }
             Gesture::ScrollPixels { pixels, .. } => {
                 ensure!(
-                    win.app == "Google Chrome" && (1..=30_000).contains(&pixels.unsigned_abs()),
+                    (1..=30_000).contains(&pixels.unsigned_abs()),
                     "Invalid page scroll"
                 );
                 mouse(4, x, y, *pixels)?;
