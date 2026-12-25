@@ -634,7 +634,7 @@ pub fn annotate(frame: &mut Frame) {
             let label = frame.spans[idx].text.as_str();
             if seen.insert(label) {
                 if !joined.is_empty() {
-                    joined.push(' ');
+                    joined.push_str(" · ");
                 }
                 joined.push_str(label);
                 taken += 1;

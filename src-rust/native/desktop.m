@@ -334,25 +334,58 @@ static NSDictionary *underTransient(NSDictionary *first, NSArray *windows, CGRec
     }
     return first;
 }
+static NSDictionary *resolveTopCandidate(NSDictionary *d, NSArray *windows, CGDirectDisplayID display, const RDDisplaySnapshot *snap) {
+    NSDictionary *w = windowInfo(d);
+    if (!w || (display && displayForRectCached(windowRect(d), snap) != display)) return nil;
+    if (!mayBeTransient(d, windows)) return w;
+    // Only browsers. A sheet or popover in another app is its own target.
+    pid_t pid = [w[@"pid"] intValue];
+    CGRect focused = CGRectZero;
+    NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+    if (!isBrowserBundle(app.bundleIdentifier) || !focusedFrame(pid, &focused)) return w;
+    NSDictionary *owner = underTransient(d, windows, focused);
+    if (display && displayForRectCached(windowRect(owner), snap) != display) return w;
+    return windowInfo(owner);
+}
 static NSDictionary *displayTop(CGDirectDisplayID display) {
     RDDisplaySnapshot snap = display ? captureDisplays() : (RDDisplaySnapshot){0};
     NSArray *windows = visibleWindows();
     for (NSDictionary *d in windows) {
-        NSDictionary *w = windowInfo(d);
-        if (!w || (display && displayForRectCached(windowRect(d), &snap) != display)) continue;
-        if (!mayBeTransient(d, windows)) return w;
-        // Only browsers. A sheet or popover in another app is its own target.
-        pid_t pid = [w[@"pid"] intValue];
-        CGRect focused = CGRectZero;
-        NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
-        if (!isBrowserBundle(app.bundleIdentifier) || !focusedFrame(pid, &focused)) return w;
-        NSDictionary *owner = underTransient(d, windows, focused);
-        if (display && displayForRectCached(windowRect(owner), &snap) != display) return w;
-        return windowInfo(owner);
+        NSDictionary *w = resolveTopCandidate(d, windows, display, &snap);
+        if (w) return w;
     }
     return nil;
 }
-static NSDictionary *top(void) { return displayTop(0); }
+static CGDirectDisplayID screenID(NSScreen *screen);
+static CGDirectDisplayID widgetDisplayID(void) {
+    __block CGDirectDisplayID result = 0;
+    onMain(^{
+        if (hoverWidget && hoverWidget.screen) result = screenID(hoverWidget.screen);
+    });
+    return result;
+}
+// When Hover itself holds focus (for example while the user types a command),
+// bind active-window observation to the external app the user was just using
+// instead of an unrelated background window higher in cross-display Z-order.
+static NSDictionary *top(void) {
+    pid_t active = NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
+    pid_t target = active == getpid() ? atomic_load(&lastExternalApp) : active;
+    if (target > 0 && target != getpid()) {
+        NSArray *windows = visibleWindows();
+        RDDisplaySnapshot snap = {0};
+        for (NSDictionary *d in windows) {
+            if ([d[(id)kCGWindowOwnerPID] intValue] != target) continue;
+            NSDictionary *w = resolveTopCandidate(d, windows, 0, &snap);
+            if (w) return w;
+        }
+    }
+    CGDirectDisplayID wd = widgetDisplayID();
+    if (wd) {
+        NSDictionary *w = displayTop(wd);
+        if (w) return w;
+    }
+    return displayTop(0);
+}
 
 // Hover takes keyboard focus while the user types. Bind page actions to the
 // app they were actually using and ignore unrelated windows above it.
@@ -1625,7 +1658,7 @@ char *rd_ax(int pid, double x, double y, double w, double h, const char *expecte
                     @"rect" : box(r),
                     @"editable" : @(editable)
                 }];
-            } else if (label.length && spans.count < 800) {
+            } else if (label.length && spans.count < 2400) {
                 [spans addObject:@{@"text" : label, @"rect" : box(r)}];
             }
             if ([v[8] isKindOfClass:NSArray.class] && ![skipChildren containsObject:role]) {
@@ -1655,7 +1688,7 @@ char *rd_ax(int pid, double x, double y, double w, double h, const char *expecte
             @"secure" : @(secure),
             @"changed" : @(changed),
             // Part of the window was never read.
-            @"partial" : (stack.count || dropped || spans.count >= 800) ? @YES : @NO,
+            @"partial" : (stack.count || dropped || spans.count >= 2400) ? @YES : @NO,
             // Everything was read. Controls past the limit are kept as text.
             @"many_controls" : targets.count >= 240 ? @YES : @NO
         });

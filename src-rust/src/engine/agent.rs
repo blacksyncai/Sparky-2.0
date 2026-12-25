@@ -489,6 +489,9 @@ impl Run<'_> {
         let mut last_verified = false;
         let mut launched_app = false;
         let mut moved = 0;
+        // A window where a committing action was sent and the result is still unknown.
+        let mut unresolved: Option<(u32, u64)> = None;
+        let mut looked_up = false;
         let current_view = references_current_view(goal);
         let navigation_first = initial_view.is_none() && wants_navigation(goal) && !current_view;
         let close_tab = chrome::current_tab_request(goal);
@@ -757,7 +760,7 @@ impl Run<'_> {
                     }
                     ensure!(count >= required_actions(goal, submissions),
                         "The execution model stopped before completing all requested steps. Check the current window. {said}");
-                    if !last_verified {
+                    if !last_verified || unresolved.is_some() {
                         self.log(
                             "unverified",
                             "Result unconfirmed",
@@ -1049,6 +1052,16 @@ impl Run<'_> {
                 &action.target.label,
                 &action.target.role,
             ));
+            let types = matches!(action.gesture, Gesture::Type { .. });
+            // Return after typing in a search box only runs the search.
+            let commits =
+                guard::commits(&action) && !(looked_up && matches!(action.gesture, Gesture::Enter));
+            let here = (f.window.pid, f.window.id);
+            // After a committing input whose outcome is unconfirmed, only scrolling is safe here.
+            ensure!(
+                unresolved != Some(here) || matches!(action.gesture, Gesture::Scroll { .. }),
+                "I sent that once but couldn’t confirm it went through, so I stopped before sending anything else. Check the window."
+            );
             // Tab only moves focus. Any other repeat needs the user to have
             // asked for it, and a risky control is never pressed twice.
             let allowed = match &action.gesture {
@@ -1151,6 +1164,11 @@ impl Run<'_> {
                 submissions += 1;
             }
             last_verified = verified_change;
+            looked_up = types && guard::looks_up(&action.target);
+            // Landing on another page is also an answer.
+            if commits && !verified_change && guard::same_page(&f, &after_frame) {
+                unresolved = Some(here);
+            }
             let next_window = (after_frame.window.pid, after_frame.window.id);
             let unchanged = after_frame.content_identity() == f.content_identity();
             if !(c.p.pixels || c.p.thumbnails) {

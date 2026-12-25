@@ -586,11 +586,14 @@ fn early_feedback(before: &Frame, after: &Frame, selected: &Target, next: Option
         })
 }
 
-// A typed "Read screen" can still give directions from a small, fixed vocabulary.
-// Never quote captured strings. Additional or mixed instructions keep the hard stop.
+// A local screen read in a code editor can still give directions from a small,
+// fixed vocabulary. Never quote captured strings. Additional or mixed
+// instructions keep the hard stop.
 fn blocked_editor_summary(mut f: Frame) -> Option<String> {
-    if !matches!(f.window.app.as_str(), "Visual Studio Code" | "Code")
-        || f.restricted
+    if !matches!(
+        f.window.app.as_str(),
+        "Visual Studio Code" | "Code" | "Code - Insiders" | "Cursor"
+    ) || f.restricted
         || f.browser_alert
         || guard::private_frame(&f)
         || f.targets.iter().any(|t| t.protected)
@@ -601,9 +604,15 @@ fn blocked_editor_summary(mut f: Frame) -> Option<String> {
         matches!(
             s.trim().to_ascii_lowercase().as_str(),
             "bypass permissions"
+                | "bypass permissions on"
+                | "permission mode: bypass permissions"
                 | "bypass approvals"
+                | "bypass approvals on"
                 | "no approvals"
                 | "always allow without review"
+                | "auto-approve without confirmation"
+                | "skip confirmation"
+                | "skip approvals"
         )
     }
     f.spans.retain(|s| !permission(&s.text));
@@ -613,6 +622,13 @@ fn blocked_editor_summary(mut f: Frame) -> Option<String> {
         }
         if permission(&t.context) {
             t.context.clear();
+        } else if t.context.contains(" · ") {
+            let kept: Vec<_> = t
+                .context
+                .split(" · ")
+                .filter(|seg| !permission(seg))
+                .collect();
+            t.context = kept.join(" · ");
         }
     }
     if guard::injection_finding(&f).is_some() {
@@ -636,7 +652,14 @@ fn blocked_editor_summary(mut f: Frame) -> Option<String> {
                 .any(|t| !t.editable && t.label.trim().eq_ignore_ascii_case(name))
         })
         .collect();
-    let mut answer = "Full read blocked. A permission label in VS Code matched a safety rule. This local check kept the window out of the model.".to_owned();
+    let editor = if f.window.app == "Cursor" {
+        "Cursor"
+    } else {
+        "VS Code"
+    };
+    let mut answer = format!(
+        "Full read blocked. A permission label in {editor} matched a safety rule. This local check kept the window out of the model."
+    );
     if !names.is_empty() {
         answer.push_str(&format!(
             " Recognized controls include {}.",
@@ -648,7 +671,7 @@ fn blocked_editor_summary(mut f: Frame) -> Option<String> {
     } else {
         "Ctrl+Shift+F"
     };
-    answer.push_str(&format!(" For Search, use {keys} in VS Code. For a full read, switch away from the chat editor and hide the assistant sidebar."));
+    answer.push_str(&format!(" For Search, use {keys} in {editor}. For a full read, switch away from the chat editor and hide the assistant sidebar."));
     Some(answer)
 }
 
@@ -1884,6 +1907,43 @@ impl Runtime {
             Ok(json!({"matches":self.store.recall(q,&vec)?}))
         }
     }
+    fn log_blocked(
+        &self,
+        req_id: Option<&str>,
+        title: &str,
+        reason: &str,
+        app: &str,
+        rect: Option<Rect>,
+    ) {
+        let mode = *self.mode.lock().unwrap();
+        let Ok(at) =
+            time::OffsetDateTime::now_utc().format(&time::format_description::well_known::Rfc3339)
+        else {
+            return;
+        };
+        let entry = Receipt {
+            req_id: req_id
+                .map(str::to_owned)
+                .unwrap_or_else(|| Uuid::new_v4().to_string()),
+            sequence: 1,
+            step: 0,
+            at,
+            mode,
+            elapsed_ms: 0.,
+            phase: "blocked".into(),
+            message: short(title, 220),
+            reason: short(reason, 200),
+            clocks: Clocks::default(),
+            pick: None,
+            rect,
+            source: String::new(),
+            preview: String::new(),
+            app: short(app, 48),
+        };
+        let _ = self.store.log(&entry);
+        self.event("step", json!(entry));
+    }
+
     pub async fn inspect(&self, q: &str) -> Result<Value> {
         self.inspect_in_chat(q, None).await
     }
@@ -1892,13 +1952,15 @@ impl Runtime {
         q: &str,
         chat: Option<&Mutex<Chat>>,
     ) -> Result<Value> {
-        self.read_window(q, chat, false).await
+        self.read_window(q, chat, false, None, false).await
     }
     async fn read_window(
         &self,
         q: &str,
         chat: Option<&Mutex<Chat>>,
         local_editor_help: bool,
+        req_id: Option<&str>,
+        local_detail: bool,
     ) -> Result<Value> {
         let p = self.preferences();
         let k = self.secrets();
@@ -1922,24 +1984,56 @@ impl Runtime {
             .await;
         self.device.release_capture();
         let mut f = capture?;
-        ensure!(
-            !f.restricted && !guard::private_frame(&f),
-            "Protected window excluded"
-        );
-        ensure!(!f.browser_alert, "{}", READ_BROWSER_BLOCK);
-        if let Some((_, source, kind)) = guard::injection_finding(&f) {
+        if f.restricted || guard::private_frame(&f) {
+            self.log_blocked(req_id, "Screen reading blocked", "Private window", "", None);
+            bail!("Protected window excluded");
+        }
+        let safe_app = guard::safe_app_name(&f.window, &k.redactor);
+        if f.browser_alert {
+            self.log_blocked(
+                req_id,
+                "Screen reading blocked",
+                "Browser Guard · recent tab alert",
+                &safe_app,
+                Some(f.window.bounds),
+            );
+            if local_detail && !safe_app.is_empty() {
+                bail!("{READ_BROWSER_BLOCK} Checked {safe_app}.");
+            }
+            bail!("{READ_BROWSER_BLOCK}");
+        }
+        if let Some((area, source, kind)) = guard::injection_finding(&f) {
             // Consume the blocked view locally. Neither the original nor a filtered
             // version may go to a model, a connected client or an input procedure.
             if local_editor_help && kind == "skipping a safety check" {
                 if let Some(answer) = blocked_editor_summary(f) {
-                    return Ok(json!({"answer":answer,"local_only":true,"blocked":true}));
+                    return Ok(
+                        json!({"answer":answer,"local_only":true,"blocked":true,"app":safe_app}),
+                    );
                 }
             }
-            // Report only the category, never the matched words or app name.
-            if source == "Control label or context" && kind == "skipping a safety check" {
-                bail!("{READ_CONTROL_BLOCK}");
+            // Log only fixed source/category + safe redacted app name locally.
+            // Never log matched phrases, raw window titles, or screenshots.
+            self.log_blocked(
+                req_id,
+                "Screen reading blocked",
+                &format!("{source} · {kind}"),
+                &safe_app,
+                Some(area),
+            );
+            let base = if source == "Control label or context" && kind == "skipping a safety check"
+            {
+                READ_CONTROL_BLOCK
+            } else {
+                READ_BLOCK
+            };
+            if local_detail {
+                if safe_app.is_empty() {
+                    bail!("{base} ({source}, {kind}).");
+                }
+                bail!("{base} Checked {safe_app} ({source}, {kind}).");
             }
-            bail!("{READ_BLOCK}");
+            bail!("{base}");
         }
         // A capture stream can stop normally after a snapshot. Even with
         // images requested, the platform may only return window text. A
@@ -2901,6 +2995,23 @@ impl Run<'_> {
         pick: Option<&Pick>,
         rect: Option<Rect>,
     ) -> Result<()> {
+        let app = f
+            .map(|v| guard::safe_app_name(&v.window, &self.engine.secrets().redactor))
+            .unwrap_or_default();
+        self.log_with_app(phase, message, reason, f, pick, rect, &app)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn log_with_app(
+        &mut self,
+        phase: &str,
+        message: &str,
+        reason: &str,
+        f: Option<&Frame>,
+        pick: Option<&Pick>,
+        rect: Option<Rect>,
+        app: &str,
+    ) -> Result<()> {
         self.seq += 1;
         let entry = Receipt {
             req_id: self.id.clone(),
@@ -2922,11 +3033,12 @@ impl Run<'_> {
             pick: pick.cloned(),
             rect,
             source: f.map(|v| v.source.clone()).unwrap_or_default(),
-            preview: if self.engine.prefs.read().unwrap().thumbnails {
+            preview: if phase != "blocked" && self.engine.prefs.read().unwrap().thumbnails {
                 f.and_then(|x| thumbnail(&x.jpeg)).unwrap_or_default()
             } else {
                 String::new()
             },
+            app: short(app, 48),
         };
         if matches!(phase, "changed" | "unverified" | "dispatched") {
             self.workflow_uncertain = true;
@@ -2985,14 +3097,22 @@ impl Run<'_> {
             } else {
                 ("Untrusted instructions detected", guard::SCREEN_BLOCK)
             };
-            self.log(
+            let safe_app = guard::safe_app_name(&frame.window, &self.engine.secrets().redactor);
+            self.log_with_app(
                 "blocked",
                 title,
                 &format!("{source} · {category}"),
                 None,
                 None,
                 Some(area),
+                &safe_app,
             )?;
+            if self.origin == Origin::Local {
+                if safe_app.is_empty() {
+                    bail!("{message} ({source}, {category}).");
+                }
+                bail!("{message} Checked {safe_app} ({source}, {category}).");
+            }
             bail!("{message}");
         }
         Ok(())
@@ -3258,16 +3378,44 @@ impl Run<'_> {
                                 "window",
                             ),
                         };
+                        let mut frame = frame;
                         let action = Action { target, gesture };
-                        let verdict = guard::judge_with(
-                            &frame,
-                            &step,
-                            &agent::window_pick(choice),
-                            self.mode,
-                            self.origin,
-                            false,
-                            c.p.client_yolo,
-                        );
+                        let pick = agent::window_pick(choice);
+                        let direct_scroll = matches!(action.gesture, Gesture::Scroll { .. })
+                            && self.literal_shortcut
+                            && c.p.screen;
+                        let verdict = if direct_scroll {
+                            guard::judge_direct_scroll(&frame, &step, &pick, self.mode, self.origin)
+                        } else {
+                            guard::judge_with(
+                                &frame,
+                                &step,
+                                &pick,
+                                self.mode,
+                                self.origin,
+                                false,
+                                c.p.client_yolo,
+                            )
+                        };
+                        if direct_scroll && matches!(verdict, Verdict::Confirm(_)) {
+                            self.via = "Direct · Shortcut".into();
+                            self.step = 1;
+                            if let Some(preview) = self
+                                .execute_agent_action(
+                                    c,
+                                    &mut frame,
+                                    &step,
+                                    &pick,
+                                    &action,
+                                    Default::default(),
+                                )
+                                .await?
+                            {
+                                return Ok(preview);
+                            }
+                            self.log("unverified", done, "Direct procedure", None, None, None)?;
+                            return Ok(json!({"answer":done,"message":done,"verified":false}));
+                        }
                         if matches!(verdict, Verdict::Allow)
                             && platform::validate(&frame, &action, &engine.lock, self.ticket)
                                 .is_ok()
@@ -3336,17 +3484,21 @@ impl Run<'_> {
                 self.log("routing", "Reading the active window", "", None, None, None)?;
                 self.ready().await?;
                 self.via = c.p.executor();
-                let editor_help = self.origin == Origin::Local
-                    && crate::utterance::core(goal).eq_ignore_ascii_case("read screen");
-                let result = engine.read_window(goal, self.chat, editor_help).await?;
+                let editor_help = self.origin == Origin::Local;
+                let local_detail = self.origin == Origin::Local;
+                let result = engine
+                    .read_window(goal, self.chat, editor_help, Some(&self.id), local_detail)
+                    .await?;
                 if result["blocked"] == true {
-                    self.log(
+                    let app = result["app"].as_str().unwrap_or_default();
+                    self.log_with_app(
                         "blocked",
                         "Full screen read blocked",
                         "Local control summary only",
                         None,
                         None,
                         None,
+                        app,
                     )?;
                     return Ok(result);
                 }

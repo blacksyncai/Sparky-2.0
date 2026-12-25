@@ -475,7 +475,10 @@ unsafe fn scan_once(win: &WindowInfo) -> Result<Frame> {
         }
     }
     if partial {
-        f.source.push_str(" (partial)")
+        // Every UIA element above was already checked for passwords and overflow
+        // elements were checked for untrusted instructions.
+        f.controls_capped = true;
+        f.source.push_str(" (partial) (many controls)");
     }
     f.clocks.ax_scan = elapsed(now);
     Ok(f)
