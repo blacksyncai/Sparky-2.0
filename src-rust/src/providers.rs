@@ -745,7 +745,11 @@ pub(crate) async fn check_vision(http: &Client, k: &Keys, p: &Prefs) -> Result<b
     let jpeg = STANDARD.encode(bytes);
     let prompt = "Name the four tile colors from left to right. Colors can repeat. Use only red, green, yellow or blue. Reply with four space-separated color words, without punctuation. No tools.";
     let answer = match p.vessel {
-        Vessel::Local | Vessel::Compatible | Vessel::Openai | Vessel::Anthropic => {
+        Vessel::Local
+        | Vessel::Compatible
+        | Vessel::Openai
+        | Vessel::Anthropic
+        | Vessel::Mistral => {
             crate::endpoint::Target::new(p, k)?
                 .sample_image(http, prompt, &jpeg)
                 .await?
@@ -806,7 +810,11 @@ async fn executor_reply(
                 .filter_map(|s| s["text"].as_str())
                 .collect()
         }
-        Vessel::Local | Vessel::Compatible | Vessel::Openai | Vessel::Anthropic => {
+        Vessel::Local
+        | Vessel::Compatible
+        | Vessel::Openai
+        | Vessel::Anthropic
+        | Vessel::Mistral => {
             crate::endpoint::Target::new(p, k)?
                 .with_room(room)
                 .generate(http, text, image, structured)

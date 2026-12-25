@@ -361,6 +361,7 @@ Connect your main model and voice service separately. You can type with voice tu
 | Codex CLI | Your ChatGPT sign-in, through the official CLI | Tools and file access are switched off for every call |
 | Claude Code | Your Claude sign-in, or `CLAUDE_CODE_OAUTH_TOKEN` | Tools are switched off for every call |
 | OpenAI, Anthropic | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` | |
+| Mistral | `MISTRAL_API_KEY` | Chat Completions at `api.mistral.ai`. Starts with `mistral-small-latest` |
 | Google Gemini | `GOOGLE_API_KEY` | Also enables Decision 2, Gemini voice, Studio images and embeddings |
 | OpenRouter or any compatible endpoint | `OPENROUTER_API_KEY`, or `COMPATIBLE_BASE_URL` with `COMPATIBLE_API_KEY` | Checked against four OpenRouter models `V13` |
 | Local (Ollama, LM Studio) | A loopback address such as `http://127.0.0.1:11434` | Checked with `qwen3:0.6b` `V14`. Small models plan poorly: expect to help them |

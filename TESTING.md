@@ -129,7 +129,7 @@ The Cargo examples in `src-rust/examples/` (`audio_check`, `discovery`, `shop_ch
 | `cargo test --test decision_trace` | The real router against mock Decision and model services: when each is asked, and that failures never weaken review | Nothing |
 | `cargo run --example decision_bench` | Decision 2 latency and cost with the app's own request | A Google key |
 | `cargo run --example decision_eval -- tests/fixtures/decision-heldout-frames.json` | Decision 2's answers and the guard's verdicts on labeled screens | A Google key |
-| `cargo run --example provider_check -- openrouter` or `-- local` | A plain, structured and image reply from a provider, and wrong-key handling | The provider |
+| `cargo run --example provider_check -- openrouter`, `-- mistral` or `-- local` | A plain, structured and image reply from a provider, and wrong-key handling | The provider |
 | `cargo run --example native_check -- /tmp/hover-fixture` | Real desktop control against a fixture window, with and without Decision 2 (macOS) | macOS permissions, see the file header |
 | `node scripts/check-claims.mjs` | Every evidence mark in the README names a row in `docs/VERIFICATION.md`, and no platform is overclaimed | Nothing |
 

@@ -26,7 +26,7 @@ Start with one model for desktop and code requests. Add a voice service if you w
 | Use an existing subscription | ChatGPT via Codex or Claude via Claude Code | Model, or Decision 2 with a Google key | Text only, Fish Audio Live 3, Fish Realtime, Gemini Live 1, Gemini Live Duplex 1 or Gemini 4 Live | Optional |
 | Keep model requests on this computer | Local with **Device only** | Local model | Text only | Offline memory and local tools |
 | Keep planning local and use Google for controls | Local with **Device only** off | Decision 2 | Any configured voice | Optional |
-| Use a hosted endpoint | OpenAI API, Anthropic API, Gemini or a compatible HTTPS server | Model or Decision 2 | Any configured voice | Optional |
+| Use a hosted endpoint | OpenAI API, Anthropic API, Mistral API, Gemini or a compatible HTTPS server | Model or Decision 2 | Any configured voice | Optional |
 | Collect a public dataset without desktop input | Any online configuration | Direct Research tab or automatic routing | Optional | Firecrawl in the Research tab |
 | Connect a read-only monitor | Any | Unused | Unused | Local bridge with both optional scopes off. The stop tool remains available. |
 

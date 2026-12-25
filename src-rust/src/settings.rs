@@ -158,6 +158,7 @@ pub enum Vessel {
     Local,
     Compatible,
     Openai,
+    Mistral,
 }
 #[derive(Debug, Default, Copy, Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -181,6 +182,7 @@ pub enum Protocol {
 }
 
 pub const ROUTER_BASE: &str = "https://openrouter.ai/api/v1";
+pub const MISTRAL_BASE: &str = "https://api.mistral.ai/v1";
 pub const LOCAL_BASE: &str = "http://127.0.0.1:11434/v1";
 
 /// Normalize a pasted root or request URL before choosing its credential.
@@ -334,6 +336,7 @@ pub struct Prefs {
     pub claude_model: String,
     pub openai_model: String,
     pub anthropic_model: String,
+    pub mistral_model: String,
     pub local_protocol: Protocol,
     pub compatible_protocol: Protocol,
     pub local_json: bool,
@@ -380,6 +383,7 @@ impl Default for Prefs {
             claude_model: String::new(),
             openai_model: "gpt-4.1-mini".into(),
             anthropic_model: "claude-sonnet-4-6".into(),
+            mistral_model: "mistral-small-latest".into(),
             local_protocol: Protocol::Chat,
             compatible_protocol: Protocol::Chat,
             local_json: true,
@@ -421,6 +425,7 @@ impl Prefs {
             }
             Vessel::Openai => ("OpenAI API", &self.openai_model),
             Vessel::Anthropic => ("Anthropic API", &self.anthropic_model),
+            Vessel::Mistral => ("Mistral API", &self.mistral_model),
             Vessel::Local => ("Local", &self.local_model),
             Vessel::Compatible => ("Compatible API", &self.compatible_model),
         };
@@ -442,6 +447,7 @@ impl Prefs {
             Vessel::Claude => &mut self.claude_model,
             Vessel::Openai => &mut self.openai_model,
             Vessel::Anthropic => &mut self.anthropic_model,
+            Vessel::Mistral => &mut self.mistral_model,
             Vessel::Local => &mut self.local_model,
             Vessel::Compatible => &mut self.compatible_model,
             Vessel::Gemini | Vessel::Carbon => {
@@ -488,6 +494,7 @@ impl Prefs {
         for name in [
             &self.openai_model,
             &self.anthropic_model,
+            &self.mistral_model,
             &self.local_model,
             &self.compatible_model,
         ] {
@@ -527,12 +534,13 @@ impl Prefs {
         Ok(())
     }
 }
-pub const SERVICES: [&str; 7] = [
+pub const SERVICES: [&str; 8] = [
     "google",
     "fish",
     "firecrawl",
     "anthropic",
     "openai",
+    "mistral",
     "compatible",
     "local",
 ];
@@ -815,6 +823,7 @@ impl Keys {
             ("fish", &["FISH_API_KEY", "FISH_AUDIO_API_KEY"]),
             ("anthropic", &["ANTHROPIC_API_KEY"]),
             ("openai", &["OPENAI_API_KEY"]),
+            ("mistral", &["MISTRAL_API_KEY"]),
             ("compatible", &["COMPATIBLE_API_KEY"]),
             ("local", &["LOCAL_API_KEY"]),
             ("openrouter", &["OPENROUTER_API_KEY"]),
@@ -1069,6 +1078,8 @@ pub fn load_prefs(dir: &Path, keys: &Keys) -> Prefs {
                 p.vessel = Vessel::Compatible;
                 p.compatible_url = ROUTER_BASE.into();
                 p.compatible_protocol = Protocol::Chat;
+            } else if keys.present("mistral") {
+                p.vessel = Vessel::Mistral;
             } else if keys.present("compatible") {
                 p.vessel = Vessel::Compatible;
             } else if keys.present("local") {
@@ -1250,6 +1261,7 @@ mod tests {
             (Vessel::Claude, "opus"),
             (Vessel::Openai, "gpt-4.1"),
             (Vessel::Anthropic, "claude-sonnet-4-6"),
+            (Vessel::Mistral, "mistral-medium-latest"),
             (Vessel::Local, "qwen3:8b"),
             (Vessel::Compatible, "org/model"),
         ] {
@@ -1433,6 +1445,7 @@ mod tests {
             ("openai", Vessel::Openai),
             ("anthropic", Vessel::Anthropic),
             ("openrouter", Vessel::Compatible),
+            ("mistral", Vessel::Mistral),
             ("claude", Vessel::Claude),
             ("local", Vessel::Local),
         ] {

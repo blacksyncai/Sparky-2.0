@@ -21,6 +21,7 @@ export const providers = {
   claude: 'Claude · Subscription',
   anthropic: 'Anthropic API',
   openai: 'OpenAI API',
+  mistral: 'Mistral API',
   local: 'Local model',
   compatible: 'Compatible API',
 }

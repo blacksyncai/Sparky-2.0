@@ -14,6 +14,7 @@ const descriptions = {
   claude: 'Uses your selected account through Claude Code.',
   openai: 'Uses the Responses API with storage disabled.',
   anthropic: 'Uses the Messages API with your Anthropic key.',
+  mistral: 'Uses Chat Completions at api.mistral.ai with your Mistral key.',
   local: 'Use Ollama, LM Studio, a CLI proxy or another OpenAI-style server on this computer. Add a key in API keys if the server asks for one.',
   compatible: 'This HTTPS endpoint receives your requests. Its key is tied to the saved API base.',
 }
@@ -88,7 +89,7 @@ export const providerForm = () => `<div class="group planner-settings">
     ${model('codex', 'CLI default')}
     <p class="hint" id="speed-hint" hidden>Fast and Ultrafast use more of your ChatGPT allowance. Availability depends on the signed-in account.</p>
   </div>
-  ${['claude', 'openai', 'anthropic'].map((name) => `<div class="model-config" data-config="${name}" hidden>${model(name, accounts.includes(name) ? 'CLI default' : 'Enter model ID')}</div>`).join('')}
+  ${['claude', 'openai', 'anthropic', 'mistral'].map((name) => `<div class="model-config" data-config="${name}" hidden>${model(name, accounts.includes(name) ? 'CLI default' : 'Enter model ID')}</div>`).join('')}
   <button type="button" data-action="models" class="quiet" hidden>${icon('list')} List models</button>
   </div>
   <div id="model-list" hidden><label>Available models${select('discovered-models', {}, 'Available models')}</label></div>
@@ -189,12 +190,12 @@ export function providerPanel({ current, send, notify, values, changed, probe, p
         : chosen === 'compatible'
           ? 'Custom endpoint'
           : 'API billing'
-    $('#planner-key').hidden = !['gemini', 'carbon', 'openai', 'anthropic', 'local'].includes(chosen)
+    $('#planner-key').hidden = !['gemini', 'carbon', 'openai', 'anthropic', 'mistral', 'local'].includes(chosen)
     const fast = chosen === 'codex' && $('#codex_preset').value !== 'standard'
     $('#codex_model').closest('label').hidden = fast
     $('#speed-hint').hidden = !fast
     $('[data-action="models"]').hidden =
-      fast || !['local', 'compatible', 'openai', 'anthropic', 'codex'].includes(chosen)
+      fast || !['local', 'compatible', 'openai', 'anthropic', 'mistral', 'codex'].includes(chosen)
     for (const name of ['local', 'compatible'])
       $('#' + name + '_json').closest('label').hidden = $('#' + name + '_protocol').value === 'messages'
     if (invalidate) {

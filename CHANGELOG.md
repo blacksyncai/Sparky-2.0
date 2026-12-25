@@ -2,6 +2,11 @@
 
 All notable changes to Hover are documented here.
 
+## [Unreleased]
+
+### Models
+- Mistral is a provider in **Connections > Execution**, with its own key (`MISTRAL_API_KEY` or the system credential store) and model list.
+
 ## [0.9.13] - 2026-12-24
 
 ### Local models and app launches

@@ -26,7 +26,11 @@ pub(crate) fn needs(p: &Prefs, k: &Keys) -> String {
         } else if k.blocked(service) {
             format!("Hover could not read the saved {name} key. Allow access in your system credential store, then press Refresh in Connections")
         } else {
-            let article = if name == "Google" { "a" } else { "an" };
+            let article = if matches!(name, "Google" | "Mistral") {
+                "a"
+            } else {
+                "an"
+            };
             format!("Add {article} {name} API key, or choose another model in Connections")
         }
     };
@@ -35,6 +39,7 @@ pub(crate) fn needs(p: &Prefs, k: &Keys) -> String {
         Vessel::Gemini | Vessel::Carbon => key("google", "Google"),
         Vessel::Openai => key("openai", "OpenAI"),
         Vessel::Anthropic => key("anthropic", "Anthropic"),
+        Vessel::Mistral => key("mistral", "Mistral"),
         Vessel::Codex if missing("codex") => {
             "Install the Codex command line tool, or choose another model in Connections".into()
         }
@@ -66,6 +71,7 @@ fn vessel_for(service: &str) -> Option<Vessel> {
         "google" => Vessel::Gemini,
         "openai" => Vessel::Openai,
         "anthropic" => Vessel::Anthropic,
+        "mistral" => Vessel::Mistral,
         "compatible" => Vessel::Compatible,
         _ => return None,
     })
@@ -452,6 +458,7 @@ impl Connections {
                 let required = match p.vessel {
                     Vessel::Openai => Some("openai"),
                     Vessel::Anthropic => Some("anthropic"),
+                    Vessel::Mistral => Some("mistral"),
                     Vessel::Gemini | Vessel::Carbon => Some("google"),
                     _ => None,
                 };
@@ -518,9 +525,11 @@ impl Connections {
                                 list
                             }
                         }
-                        Vessel::Local | Vessel::Compatible | Vessel::Openai | Vessel::Anthropic => {
-                            Target::new(&p, &k)?.models(&rt.http, &k).await?
-                        }
+                        Vessel::Local
+                        | Vessel::Compatible
+                        | Vessel::Openai
+                        | Vessel::Anthropic
+                        | Vessel::Mistral => Target::new(&p, &k)?.models(&rt.http, &k).await?,
                         _ => bail!("This provider uses its own model list"),
                     };
                     return Ok(json!({"models":models,"provider":p.vessel}));
@@ -592,6 +601,12 @@ mod tests {
         };
         assert!(needs(&router, &Keys::default()).contains("OpenRouter"));
         assert_eq!(needs(&router, &Keys::with("openrouter")), "");
+        let mistral = Prefs {
+            vessel: Vessel::Mistral,
+            ..Default::default()
+        };
+        assert!(needs(&mistral, &Keys::with("openai")).starts_with("Add a Mistral API key"));
+        assert_eq!(needs(&mistral, &Keys::with("mistral")), "");
         let gemini = Prefs::default();
         assert!(needs(&gemini, &Keys::default()).starts_with("Add a Google API key"));
         assert!(needs(&gemini, &Keys::with_blocked("google")).contains("could not read"));

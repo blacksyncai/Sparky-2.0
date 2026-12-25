@@ -74,6 +74,7 @@ const fixtures = (opts = 'light') => {
       claude_model: '',
       openai_model: 'gpt-4.1-mini',
       anthropic_model: 'claude-sonnet-4-6',
+      mistral_model: 'mistral-small-latest',
       compatible_protocol: 'chat',
       local_protocol: 'chat',
       local_json: true,
@@ -105,7 +106,7 @@ const fixtures = (opts = 'light') => {
     },
     can_reveal: true,
     permissions: { accessibility: true, capture: true, microphone: false, monitor: true },
-    keys: { google: true, fish: true, firecrawl: true, anthropic: false, openai: false, compatible: false },
+    keys: { google: true, fish: true, firecrawl: true, anthropic: false, openai: false, mistral: false, compatible: false },
     mode: 'drive',
     settings_id: 'start',
     state: 'idle',
@@ -1484,6 +1485,11 @@ const run = async (engine) => {
         assert.match(await page.innerText('#probe-result'), /401/)
         assert.equal((await calls('prefs')).length, saveCount)
         assert.equal(await page.inputValue('#vessel'), 'claude')
+        await page.selectOption('#planner', 'mistral')
+        assert.equal(await page.inputValue('#mistral_model'), 'mistral-small-latest')
+        assert.equal(await page.isVisible('#mistral_model'), true)
+        assert.equal(await page.isVisible('#planner-key'), true)
+        assert.equal(await page.isVisible('[data-action=models]'), true)
         await page.selectOption('#planner', 'local')
         await click('[data-preset=cliproxy]')
         assert.equal(await page.inputValue('#local_url'), 'http://127.0.0.1:8317/v1')

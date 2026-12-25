@@ -12,6 +12,7 @@ const services = {
   firecrawl: 'Firecrawl',
   anthropic: 'Anthropic',
   openai: 'OpenAI',
+  mistral: 'Mistral',
   compatible: 'Compatible API',
   local: 'Local server',
 }

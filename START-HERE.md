@@ -65,7 +65,7 @@ HOVER_DATA_DIR=/tmp/hover-try npm run dev
 Open **Console > Connections > Execution** and pick one route:
 
 1. **Use an existing subscription:** Select **Codex CLI** (ChatGPT sign-in) or **Claude Code** (Claude sign-in). Hover invokes each vendor's official CLI with tools and file access turned off and never reads their credential files.
-2. **Use an API key:** Paste keys in **Console > Connections** (saved to macOS Keychain or Windows Credential Manager) or copy `.env.example` to `~/.env` and add `GOOGLE_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or `OPENROUTER_API_KEY`.
+2. **Use an API key:** Paste keys in **Console > Connections** (saved to macOS Keychain or Windows Credential Manager) or copy `.env.example` to `~/.env` and add `GOOGLE_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `MISTRAL_API_KEY`, or `OPENROUTER_API_KEY`.
 3. **Run completely local:** Start Ollama (`http://127.0.0.1:11434`) or LM Studio (`http://127.0.0.1:1234/v1`), select your local model, and toggle **Device only** on.
 4. **Connect Google Antigravity (`agy`) via MCP:** Run `agy login`, start Hover's **Local bridge** under **Connections > Integrations**, copy the **Antigravity CLI command**, and restart `agy`. See [INTEGRATIONS.md](INTEGRATIONS.md#connect-the-antigravity-cli).
 
