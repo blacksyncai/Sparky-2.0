@@ -77,6 +77,10 @@ export const providerForm = () => `<div class="group planner-settings">
   </div>
   <div class="planner-info"><p class="hint" id="planner-hint"></p><button class="quiet" type="button" data-panel="keys" data-jump id="planner-key">API keys ${icon('arrow-right')}</button></div>
   <div class="test-report" id="probe-result" role="status" hidden></div>
+  <div id="compatible-edits" class="planner-info" hidden>
+    <p class="hint">Local tests skip unsaved Compatible API edits. Saving checks both addresses.</p>
+    <button type="button" class="quiet" data-action="reset-compatible">Undo Compatible API edits</button>
+  </div>
   <div class="planner-model">
   ${endpoint('local') + endpoint('compatible')}
   <div class="model-config" data-config="codex" hidden>
@@ -167,6 +171,8 @@ export function providerPanel({ current, send, notify, values, changed, probe, p
       : icon({ gemini: 'compass', local: 'monitor', compatible: 'plugs-connected' }[family] || 'stack-simple')
     $('.planner-settings').dataset.family = family
     for (const node of all('[data-config]')) node.hidden = node.dataset.config !== chosen
+    $('#compatible-edits').hidden =
+      chosen !== 'local' || !edited().some((key) => key.startsWith('compatible_'))
     const locked = $('#local_only').checked
     for (const id of ['planner', 'reflex', 'embedding', 'allow-workspace', 'voice'])
       $('#' + id).disabled = locked

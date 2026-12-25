@@ -574,6 +574,16 @@ export function connections({ send, save, refresh, current, notify, protect }) {
     if (!login && !permission && !action) return
     e.preventDefault()
     protect(el, async () => {
+      if (action === 'reset-compatible') {
+        const saved = current().prefs
+        for (const key of Object.keys(saved)) {
+          if (key.startsWith('compatible_')) fill(key, saved[key])
+        }
+        if (edited().length) changed()
+        else render(current(), true)
+        $('#local_url').focus()
+        return
+      }
       if (action === 'discard') {
         render(current(), true)
         provider.update(true)

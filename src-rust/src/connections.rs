@@ -177,12 +177,30 @@ impl Connections {
         rt.event("notice", json!({"message":message,"error":false}));
         Some(message)
     }
-    fn draft(&self, rt: &Runtime, data: &Value) -> Result<Prefs> {
-        let p: Prefs = if let Some(draft) = data.get("draft") {
+    fn draft(&self, rt: &Runtime, op: &str, data: &Value) -> Result<Prefs> {
+        let mut p: Prefs = if let Some(draft) = data.get("draft") {
             serde_json::from_value(draft.clone()).context("Invalid connection settings")?
         } else {
             rt.preferences()
         };
+        // The form retains edits when switching providers. A local probe
+        // must not validate or resolve keys for an unfinished remote draft.
+        // Saving still validates both servers exactly as entered.
+        if p.vessel == Vessel::Local
+            && matches!(op, "list_models" | "test_provider" | "auth_status")
+        {
+            let saved = rt.preferences();
+            p.compatible_url = saved.compatible_url;
+            p.compatible_protocol = saved.compatible_protocol;
+            p.compatible_model = saved.compatible_model;
+            p.compatible_json = saved.compatible_json;
+            if op == "list_models" && p.local_model.is_empty() {
+                p.local_model = saved.local_model;
+            }
+        } else if p.vessel == Vessel::Local && op == "prefs" {
+            settings::api_base(&p.compatible_url, false, p.compatible_protocol)
+                .context("Review the Compatible API address or choose Undo Compatible API edits before saving.")?;
+        }
         p.validate()?;
         ensure!(
             !rt.secrets().redactor.secret(&serde_json::to_string(&p)?),
@@ -225,7 +243,7 @@ impl Connections {
             "prefs" => {
                 let _guard = rt.edit()?;
                 self.revision(rt, &data)?;
-                let p = self.draft(rt, &data)?;
+                let p = self.draft(rt, op, &data)?;
                 self.write(rt, p)?;
             }
             "key" | "reload_keys" => {
@@ -308,7 +326,7 @@ impl Connections {
                 rt.event("settings", rt.snapshot());
             }
             "auth_status" => {
-                let p = self.draft(rt, &data)?;
+                let p = self.draft(rt, op, &data)?;
                 let k = rt.secrets();
                 let active = rt.preferences();
                 let login_state = self.login.state();
@@ -373,7 +391,7 @@ impl Connections {
                 self.invalidate_caches();
                 let active = rt.preferences();
                 active.require_network()?;
-                let p = self.draft(rt, &data)?;
+                let p = self.draft(rt, op, &data)?;
                 p.require_network()?;
                 let name = arg("name")?;
                 ensure!(name != "gws" || active.workspace, "Turn on Workspace first");
@@ -469,7 +487,7 @@ impl Connections {
                 if op == "list_models" && data.get("draft").is_none() {
                     self.revision(rt, &data)?;
                 }
-                let p = self.draft(rt, &data)?;
+                let p = self.draft(rt, op, &data)?;
                 if p.vessel != Vessel::Local {
                     rt.preferences().require_network()?
                 }

@@ -240,6 +240,10 @@ To approve by keyboard, start with **Cancel** focused. Press Tab (Option+Tab on 
 
 Say or type **Open Activity** to show Hover’s log, even if another window is blocked. This opens the log locally without sending its entries to a model. You can also select **Activity** in Session or Voice.
 
+**App opened but the next step stopped** · Hover checks which window is in front before sending input. If it cannot confirm the window, bring the intended app forward, check the destination and ask only for the remaining step. [Test details `V37`](docs/VERIFICATION.md#records)
+
+**Windows Notepad (experimental)** · Start with a blank tab in front and try `Type 2`. Hover can recognize a writable Notepad document as a typing target when it is empty. The new check excludes existing drafts. [Test details `V38`](docs/VERIFICATION.md#records)
+
 **VS Code with an assistant panel open** · Type **Read screen** in Hover for a read-only request. If a recognized permission label blocks the read, Hover can list common controls locally. It withholds the window from the model and sends no clicks or keys. For Search, press **Command+Shift+F** in VS Code on Mac or **Ctrl+Shift+F** on Windows or Linux. [Test details `V35`](docs/VERIFICATION.md#records)
 
 If you see **Control label or context · skipping a safety check**, an ordinary permission menu can contain wording that looks like an instruction. In VS Code, switch away from the chat editor and hide the assistant sidebar. A blank chat editor may still expose a permission control. Leave all safety settings on. A successful sample capture or model test in Check Hover does not test that specific window. [Test details `V30`](docs/VERIFICATION.md#records)
@@ -360,6 +364,8 @@ Connect your main model and voice service separately. You can type with voice tu
 | Google Gemini | `GOOGLE_API_KEY` | Also enables Decision 2, Gemini voice, Studio images and embeddings |
 | OpenRouter or any compatible endpoint | `OPENROUTER_API_KEY`, or `COMPATIBLE_BASE_URL` with `COMPATIBLE_API_KEY` | Checked against four OpenRouter models `V13` |
 | Local (Ollama, LM Studio) | A loopback address such as `http://127.0.0.1:11434` | Checked with `qwen3:0.6b` `V14`. Small models plan poorly: expect to help them |
+
+For Ollama, choose **Connections > Execution > Local model > Ollama**. Press **List models**, select an installed model and press **Test**. If you pasted the local address into Compatible API first, choose **Undo Compatible API edits** to keep your local settings and discard only the remote edits. Then press **Save settings**. [Setup checks `V36`](docs/VERIFICATION.md#records)
 
 Subscription modes run each vendor's own command line tool on your machine under your own sign-in. Hover never reads those tools' credential files. Automated use is subject to each vendor's terms. If in doubt, use an API key or a local model.
 

@@ -2,6 +2,13 @@
 
 All notable changes to Hover are documented here.
 
+## [0.9.13] - 2026-12-24
+
+### Local models and app launches
+- [Windows Notepad](https://github.com/promptadvisers/hover/pull/33) can expose its text area as a document. Thanks to @jackngai for identifying the control. Hover now recognizes this editor when it is blank and writable. It checks the focused control again before typing. Windows support remains experimental.
+- [Ollama setup](https://github.com/promptadvisers/hover/issues/13#issuecomment-8052876285) lets you list installed models before entering an ID. Unsaved Compatible API edits no longer block local tests. You can undo just those edits before saving. Both addresses still have to pass validation.
+- When Hover cannot confirm the requested app is in front, it explains how to resume safely. If the planner stops after opening an app for a request like “open Calculator and solve 1+1”, Hover now reports that the follow-up is unfinished.
+
 ## [0.9.12] - 2026-12-23
 
 ### Mac controls and screen reads

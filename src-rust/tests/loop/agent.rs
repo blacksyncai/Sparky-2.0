@@ -36,6 +36,7 @@ struct Device {
     existing_editor: bool,
     unknown_value: bool,
     switch_on_launch: bool,
+    no_foreground: bool,
     unreadable: bool,
     offline_monitor: bool,
     switched_browser: bool,
@@ -475,6 +476,9 @@ impl DesktopDriver for Device {
         self.open_url_in(url, Some("Google Chrome"))
     }
     fn launch_info(&self, expected: Option<u32>) -> Result<LaunchInfo> {
+        if self.no_foreground {
+            return Ok(LaunchInfo::default());
+        }
         if self.shortcut_tabs.is_some() {
             return Ok(LaunchInfo {
                 app: "Google Chrome".into(),
@@ -2396,6 +2400,60 @@ async fn planner_respects_guide_and_dry_run() {
         let v = lab.run(GOAL).await.unwrap();
         assert_eq!(v["needs_drive"], mode == Mode::DryRun);
         assert_eq!(lab.clicks(), 0);
+    }
+}
+
+#[tokio::test]
+async fn unresolved_app_launch_stops_with_focus_guidance() {
+    let lab = Scenario::new(
+        Device {
+            no_foreground: true,
+            ..Default::default()
+        },
+        vec![
+            AgentMove::OpenApp {
+                app: "Notepad".into(),
+                reason: String::new(),
+            },
+            done(),
+        ],
+        screen(),
+    );
+    let err = lab
+        .run("open notepad and put in the answer to 1+1 inside")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("Bring the intended window forward"), "{err}");
+    assert_eq!((lab.launches(), lab.clicks()), (1, 0));
+}
+
+#[tokio::test]
+async fn a_launch_alone_cannot_verify_writing_or_calculation() {
+    for (app, goal) in [
+        (
+            "Notepad",
+            "open notepad and put in the answer to 1+1 inside",
+        ),
+        ("Calculator", "open calculator and solve 1+1"),
+        ("Notes", "Open Notes then write a reminder"),
+    ] {
+        let lab = Scenario::steps(
+            TestWindow::default(),
+            vec![
+                AgentMove::OpenApp {
+                    app: app.into(),
+                    reason: String::new(),
+                },
+                AgentMove::Done {
+                    answer: "I finished the entire task".into(),
+                },
+            ],
+        );
+        let err = lab.run(goal).await.unwrap_err().to_string();
+        assert!(err.contains("No follow-up input"), "{goal} {err}");
+        assert!(!err.contains("entire task"));
+        assert_eq!((lab.launches(), lab.clicks()), (1, 0));
     }
 }
 

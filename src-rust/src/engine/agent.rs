@@ -487,6 +487,7 @@ impl Run<'_> {
         let mut count = 0;
         let mut submissions = 0;
         let mut last_verified = false;
+        let mut launched_app = false;
         let mut moved = 0;
         let current_view = references_current_view(goal);
         let navigation_first = initial_view.is_none() && wants_navigation(goal) && !current_view;
@@ -734,6 +735,16 @@ impl Run<'_> {
                             json!({"answer":said,"steps":0})
                         });
                     }
+                    // Do not promote an app launch to a verified edit or calculation.
+                    // This check cannot authorize further input.
+                    if count == 1 && launched_app {
+                        static FOLLOWUP: std::sync::LazyLock<regex::Regex> =
+                            std::sync::LazyLock::new(|| {
+                                regex::Regex::new(r"(?i)(?:\bthen\s+|\band\s+|[,;]\s*)(?:please\s+)?(?:put|enter|write|solve|calculate)\s+").unwrap()
+                            });
+                        ensure!(!FOLLOWUP.is_match(goal),
+                            "Task unfinished. Only the app launch was confirmed. No follow-up input was sent. Check the active window before asking for the remaining step.");
+                    }
                     if count < required_actions(goal, submissions)
                         && turn < 12
                         && !history.last().is_some_and(|s| s.starts_with("Incomplete:"))
@@ -847,6 +858,9 @@ impl Run<'_> {
                                 None,
                                 None,
                             )?;
+                            if matches!(nav.destination, navigation::Destination::App(_)) {
+                                bail!("Task unfinished. I requested {} but couldn’t confirm it was in front. No follow-up input was sent. Bring the intended window forward, check it, then ask only for the remaining step.", c.k.redactor.display(nav.target()));
+                            }
                             bail!("Task unfinished. I requested {} but couldn’t confirm the destination, so the remaining steps did not run.",c.k.redactor.display(nav.target()));
                         }
                         return Ok(receipt.value);
@@ -873,6 +887,7 @@ impl Run<'_> {
                     } else {
                         expected = Some((pid, receipt.window));
                     }
+                    launched_app = matches!(nav.destination, navigation::Destination::App(_));
                     last_verified = receipt.value["verified"] == true;
                     count += 1;
                     history.push(format!(
