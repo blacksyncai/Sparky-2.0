@@ -119,6 +119,7 @@ impl Run<'_> {
         }
         let mut action = Action::resolve(&frame, &step, &pick)?;
         action.gesture = gesture;
+        action.target.rect = frame.scroll_rect();
         action.target.label = action.description();
         match verdict {
             Verdict::Allow => {

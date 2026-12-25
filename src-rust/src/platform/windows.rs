@@ -338,6 +338,34 @@ unsafe fn notepad_value(
     field.CurrentValue().ok()
 }
 
+// Check whether a non-Notepad UIA Document element is a writable, focusable
+// editor belonging to the foreground window's process (e.g. web composers or
+// rich-text editors). Typing into it always goes through Safety review.
+unsafe fn writable_document_editor(win: &WindowInfo, e: &IUIAutomationElement) -> bool {
+    let Ok(kind) = e.CurrentControlType() else {
+        return false;
+    };
+    if kind != UIA_DocumentControlTypeId
+        || e.CurrentIsPassword().ok().is_none_or(|b| b.as_bool())
+        || !e.CurrentIsEnabled().ok().is_some_and(|b| b.as_bool())
+        || e.CurrentIsOffscreen().ok().is_none_or(|b| b.as_bool())
+    {
+        return false;
+    }
+    let Ok(owner) = e.CurrentProcessId() else {
+        return false;
+    };
+    let focusable = e
+        .CurrentIsKeyboardFocusable()
+        .ok()
+        .is_some_and(|b| b.as_bool());
+    let read_only = e
+        .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+        .ok()
+        .and_then(|field| field.CurrentIsReadOnly().ok().map(|v| v.as_bool()));
+    rules::writable_document(win.pid, owner, read_only, focusable)
+}
+
 unsafe fn scan_once(win: &WindowInfo) -> Result<Frame> {
     let _init = Apartment::open()?;
     let now = Instant::now();
@@ -413,20 +441,31 @@ unsafe fn scan_once(win: &WindowInfo) -> Result<Frame> {
                 }
             }
         }
-        let mut blank_editor = false;
+        let mut notepad_doc = false;
+        let mut writable_doc = false;
         if kind == UIA_DocumentControlTypeId
             && b.valid()
             && win.bounds.contains(b.center())
             && !offscreen[i]
         {
             if let Some(value) = notepad_value(win, e) {
-                blank_editor = value.is_empty();
+                notepad_doc = true;
                 // Only keep a bounded local value for redaction and change detection.
                 f.field_values
                     .push(String::from_utf16_lossy(&value[..value.len().min(1600)]));
+            } else if writable_document_editor(win, e) {
+                writable_doc = true;
+                if let Ok(field) =
+                    e.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+                {
+                    if let Ok(value) = field.CurrentValue() {
+                        f.field_values
+                            .push(String::from_utf16_lossy(&value[..value.len().min(1600)]));
+                    }
+                }
             }
         }
-        let edit = edit || blank_editor;
+        let edit = edit || notepad_doc || writable_doc;
         let interactive = edit
             || [
                 UIA_ButtonControlTypeId,
@@ -447,8 +486,10 @@ unsafe fn scan_once(win: &WindowInfo) -> Result<Frame> {
             && e.CachedIsEnabled().is_ok_and(|b| b.as_bool())
             && !offscreen[i]
         {
-            let role = if blank_editor {
+            let role = if notepad_doc {
                 "notepad-editor"
+            } else if writable_doc {
+                "document-editor"
             } else if edit {
                 "textbox"
             } else if kind == UIA_HyperlinkControlTypeId {
@@ -1007,25 +1048,48 @@ impl DesktopDriver for Native {
     fn focus(&self, w: &WindowInfo) -> Result<()> {
         let target = hwnd(w);
         let step = Duration::from_millis(15);
+        let own_pid = unsafe { GetCurrentProcessId() };
         // No window has focus for a moment while Windows changes from one to
         // another, such as when Hover's own review card closes.
         rules::poll(FOCUS_SETTLE, step, || {
-            (!unsafe { GetForegroundWindow() }.is_invalid()).then_some(())
+            let fg = unsafe { GetForegroundWindow() };
+            (!fg.is_invalid()).then_some(())
         });
         ensure!(
             same_window(&unsafe { front_window(Some(target))? }, w),
             "Window changed"
         );
+        if unsafe { IsIconic(target) }.as_bool() {
+            let _ = unsafe { ShowWindow(target, SW_RESTORE) };
+        }
         if unsafe { GetForegroundWindow() } != target {
-            ensure!(
-                unsafe { SetForegroundWindow(target) }.as_bool(),
-                "Return to the selected window"
-            );
-            // Windows answers before the change is finished.
-            let settled = rules::poll(FOCUS_SETTLE, step, || {
-                (unsafe { GetForegroundWindow() } == target).then_some(())
-            });
-            ensure!(settled.is_some(), "Return to the selected window");
+            for attempt in 0..3 {
+                let fg = unsafe { GetForegroundWindow() };
+                let fg_is_target = fg == target;
+                let fg_is_null = fg.is_invalid();
+                let fg_is_own = !fg_is_null && unsafe { pid(fg) } == own_pid;
+                if fg_is_target {
+                    return Ok(());
+                }
+                if attempt > 0
+                    && !rules::retry_focus_on_foreground(fg_is_target, fg_is_own, fg_is_null)
+                {
+                    bail!("Return to the selected window");
+                }
+                unsafe {
+                    let _ = AllowSetForegroundWindow(w.pid);
+                    let _ = BringWindowToTop(target);
+                    let _ = SetForegroundWindow(target);
+                }
+                // Windows answers before the change is finished.
+                let settled = rules::poll(Duration::from_millis(170), step, || {
+                    (unsafe { GetForegroundWindow() } == target).then_some(())
+                });
+                if settled.is_some() {
+                    return Ok(());
+                }
+            }
+            bail!("Return to the selected window");
         }
         Ok(())
     }
@@ -1048,10 +1112,15 @@ impl DesktopDriver for Native {
     }
     fn launch_info_auto(&self) -> Result<LaunchInfo> {
         let win = unsafe { foreground()? };
-        if unsafe { GetForegroundWindow() } != hwnd(&win) {
+        let target = hwnd(&win);
+        let fg = unsafe { GetForegroundWindow() };
+        let fg_is_target = fg == target;
+        let fg_is_own = !fg.is_invalid() && unsafe { pid(fg) } == unsafe { GetCurrentProcessId() };
+        let minimized = unsafe { IsIconic(target) }.as_bool();
+        if !rules::launch_candidate_visible(fg_is_target, fg_is_own, minimized) {
             return Ok(LaunchInfo::default());
         }
-        let read = crate::navigation::is_browser(&win.app);
+        let read = fg_is_target && crate::navigation::is_browser(&win.app);
         let document = if read && !private_window(&win) {
             unsafe { browser_document(&win) }.unwrap_or_default()
         } else {
@@ -1062,15 +1131,22 @@ impl DesktopDriver for Native {
             pid: win.pid,
             title: if read { win.title } else { String::new() },
             document,
-            window: 0,
+            window: rules::launch_window_id(win.id),
         })
     }
     fn launch_info(&self, expected_browser: Option<u32>) -> Result<LaunchInfo> {
         let win = unsafe { foreground()? };
-        if unsafe { GetForegroundWindow() } != hwnd(&win) {
+        let target = hwnd(&win);
+        let fg = unsafe { GetForegroundWindow() };
+        let fg_is_target = fg == target;
+        let fg_is_own = !fg.is_invalid() && unsafe { pid(fg) } == unsafe { GetCurrentProcessId() };
+        let minimized = unsafe { IsIconic(target) }.as_bool();
+        if !rules::launch_candidate_visible(fg_is_target, fg_is_own, minimized) {
             return Ok(LaunchInfo::default());
         }
-        let read = expected_browser == Some(win.pid) && crate::navigation::is_browser(&win.app);
+        let read = fg_is_target
+            && expected_browser == Some(win.pid)
+            && crate::navigation::is_browser(&win.app);
         let document = if read && !private_window(&win) {
             unsafe { browser_document(&win) }.unwrap_or_default()
         } else {
@@ -1081,7 +1157,7 @@ impl DesktopDriver for Native {
             pid: win.pid,
             title: if read { win.title } else { String::new() },
             document,
-            window: 0,
+            window: rules::launch_window_id(win.id),
         })
     }
     fn open_app(&self, app: &str) -> Result<()> {
@@ -1138,7 +1214,9 @@ impl DesktopDriver for Native {
             Ok(())
         };
         check()?;
-        hit(a.target.rect, Some(&a.target.label))?;
+        if rules::needs_pointer(&a.gesture) {
+            hit(a.target.rect, Some(&a.target.label))?;
+        }
         let (x, y) = a.target.rect.center();
         let (button_down, button_up) =
             rules::primary_button(unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0);
@@ -1162,14 +1240,16 @@ impl DesktopDriver for Native {
             Gesture::Enter => send(&[key(VK_RETURN, 0, false), key(VK_RETURN, 0, true)])?,
             Gesture::Scroll { lines } => send(&[
                 mouse(MOUSEEVENTF_MOVE, x, y, 0),
-                mouse(MOUSEEVENTF_WHEEL, x, y, lines * 120),
+                mouse(MOUSEEVENTF_WHEEL, x, y, rules::scroll_wheel_delta(*lines)),
             ])?,
             Gesture::Type { text, submit } => {
                 click()?;
                 thread::sleep(Duration::from_millis(45));
                 check()?;
                 let _com = unsafe { Apartment::open()? };
-                let validate_field = |sent: usize| -> Result<()> {
+                let mut initial_notepad: Option<Vec<u16>> = None;
+                let mut locked_offset: Option<usize> = None;
+                let mut validate_field = |sent: usize| -> Result<()> {
                     unsafe {
                         let api: IUIAutomation =
                             CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
@@ -1183,8 +1263,50 @@ impl DesktopDriver for Native {
                                     a.target.rect,
                                     &short(&focused.CurrentName()?.to_string(), 420),
                                     rect(focused.CurrentBoundingRectangle()?)
-                                ) && rules::matches_typed_prefix(&value, text, sent),
+                                ),
                                 "Notepad editor or contents changed"
+                            );
+                            if sent == 0 && initial_notepad.is_none() {
+                                initial_notepad = Some(value.to_vec());
+                            }
+                            let initial = initial_notepad.as_deref().unwrap_or(&[]);
+                            let matched = rules::matches_typed_delta(
+                                initial,
+                                &value,
+                                text,
+                                sent,
+                                locked_offset,
+                            )
+                            .context("Notepad editor or contents changed")?;
+                            if let rules::DeltaMatch::At(offset) = matched {
+                                locked_offset = Some(offset);
+                            }
+                            return Ok(());
+                        }
+                        if a.target.role == "document-editor" {
+                            let kind = focused.CurrentControlType()?;
+                            let ok_kind = [
+                                UIA_DocumentControlTypeId,
+                                UIA_EditControlTypeId,
+                                UIA_ComboBoxControlTypeId,
+                            ]
+                            .contains(&kind);
+                            let read_only = focused
+                                .GetCurrentPatternAs::<IUIAutomationValuePattern>(
+                                    UIA_ValuePatternId,
+                                )
+                                .ok()
+                                .and_then(|field| {
+                                    field.CurrentIsReadOnly().ok().map(|v| v.as_bool())
+                                });
+                            ensure!(
+                                ok_kind
+                                    && u32::try_from(focused.CurrentProcessId()?) == Ok(w.pid)
+                                    && !focused.CurrentIsPassword()?.as_bool()
+                                    && focused.CurrentIsEnabled()?.as_bool()
+                                    && read_only != Some(true)
+                                    && rect(focused.CurrentBoundingRectangle()?).contains((x, y)),
+                                "Typing destination changed"
                             );
                             return Ok(());
                         }
@@ -1212,15 +1334,32 @@ impl DesktopDriver for Native {
                 for (i, c) in text.encode_utf16().enumerate() {
                     check()?;
                     if i > 0 && i % 16 == 0 {
-                        validate_field(i)?;
+                        // SendInput is asynchronous; allow the target UI thread
+                        // a short bounded settle window to drain queued WM_CHARs.
+                        let settled = rules::poll(
+                            Duration::from_millis(150),
+                            Duration::from_millis(15),
+                            || match check() {
+                                Err(e) => Some(Err(e)),
+                                Ok(()) => validate_field(i).ok().map(Ok),
+                            },
+                        );
+                        settled.unwrap_or_else(|| validate_field(i))?;
                         check()?;
                     }
                     send(&[key(VIRTUAL_KEY(0), c, false), key(VIRTUAL_KEY(0), c, true)])?;
                 }
                 if *submit {
-                    thread::sleep(Duration::from_millis(35));
-                    check()?;
-                    validate_field(text.encode_utf16().count())?;
+                    let expected_len = text.encode_utf16().count();
+                    let settled = rules::poll(
+                        Duration::from_millis(150),
+                        Duration::from_millis(15),
+                        || match check() {
+                            Err(e) => Some(Err(e)),
+                            Ok(()) => validate_field(expected_len).ok().map(Ok),
+                        },
+                    );
+                    settled.unwrap_or_else(|| validate_field(expected_len))?;
                     check()?;
                     send(&[key(VK_RETURN, 0, false), key(VK_RETURN, 0, true)])?;
                 }

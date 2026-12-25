@@ -49,6 +49,7 @@ mod codex_thread;
 mod discovery;
 pub(crate) use discovery::deep_research_topic;
 mod displays;
+mod explicit;
 mod grok;
 mod launch;
 #[cfg(target_os = "macos")]
@@ -1447,6 +1448,13 @@ fn changed_during_read(error: &anyhow::Error) -> bool {
         || text.starts_with("Couldn’t check whether this browser window is private")
 }
 
+fn transient_focus_error(error: &anyhow::Error) -> bool {
+    let text = error.to_string();
+    text == "Focus changed, run the step again"
+        || text == "Return to the selected window"
+        || text == "Window changed"
+}
+
 /// No target was found and nothing was sent, so the full planner may look.
 #[derive(Debug)]
 struct NoTarget(&'static str);
@@ -2263,13 +2271,19 @@ impl Runtime {
         } else {
             None
         };
+        let point_target = if direct.is_none() && thread_prompt.is_none() {
+            explicit::parse_point(goal)
+        } else {
+            None
+        };
+        let handled_explicit = thread_prompt.is_some() || point_target.is_some();
         // A prompt the user hands to Grok by name is sent as written. The
         // post-ranking research job runs only when ranking is what was asked.
-        let delegated = (thread_prompt.is_none() && direct.is_none() && origin != Origin::Mcp)
+        let delegated = (!handled_explicit && direct.is_none() && origin != Origin::Mcp)
             .then(|| discovery::grok_prompt(goal, origin == Origin::Voice))
             .flatten();
         let x_search = !page_scroll
-            && thread_prompt.is_none()
+            && !handled_explicit
             && direct.is_none()
             && origin != Origin::Mcp
             && discovery::x_task(goal)
@@ -2292,7 +2306,7 @@ impl Runtime {
             None
         };
         let ordinary_post_request =
-            !page_scroll && direct.is_none() && thread_prompt.is_none() && origin != Origin::Mcp;
+            !page_scroll && direct.is_none() && !handled_explicit && origin != Origin::Mcp;
         let initial_post_request = ordinary_post_request
             .then(|| post_tabs::requested(goal))
             .flatten();
@@ -2306,12 +2320,12 @@ impl Runtime {
             picked
         };
         let post_tabs = initial_post_request.or(resumed_post_request);
-        let close_tabs = (chat.is_some() && direct.is_none() && thread_prompt.is_none())
+        let close_tabs = (chat.is_some() && direct.is_none() && !handled_explicit)
             .then(|| post_tabs::close_request(goal))
             .flatten();
         let unresolved_close = chat.is_some()
             && direct.is_none()
-            && thread_prompt.is_none()
+            && !handled_explicit
             && close_tabs.is_none()
             && post_tabs::unresolved_tab_follow_up(goal);
         let (ticket, mode, p) = {
@@ -2431,7 +2445,7 @@ impl Runtime {
             && !unresolved_close
             && !x_search
             && grok_prompt.is_none()
-            && thread_prompt.is_none()
+            && !handled_explicit
         {
             navigation = crate::navigation::parse(goal);
             if navigation.is_none()
@@ -2469,19 +2483,21 @@ impl Runtime {
             }
         }
         if origin == Origin::Local {
-            let desktop = page_scroll
-                || x_search
-                || grok_prompt.is_some()
-                || post_tabs.is_some()
-                || chrome_tab.is_some()
-                || close_tabs.is_some()
-                || navigation.is_some()
-                || ordered.is_some()
-                || direct_gesture(goal)
-                || named_button(goal).is_some()
-                || looks_like_desktop_nav(goal)
-                || displays::read_target(goal).is_some()
-                || screen_question(goal);
+            let desktop = point_target.is_some()
+                || (!handled_explicit
+                    && (page_scroll
+                        || x_search
+                        || grok_prompt.is_some()
+                        || post_tabs.is_some()
+                        || chrome_tab.is_some()
+                        || close_tabs.is_some()
+                        || navigation.is_some()
+                        || ordered.is_some()
+                        || direct_gesture(goal)
+                        || named_button(goal).is_some()
+                        || looks_like_desktop_nav(goal)
+                        || displays::read_target(goal).is_some()
+                        || screen_question(goal)));
             self.event(
                 "request",
                 json!({"req_id":job.id,"goal":k.redactor.display(if resumed.is_some() { typed } else { goal }),"desktop":desktop,"widget":widget}),
@@ -2531,6 +2547,8 @@ impl Runtime {
                 }else if let Some(question)=thread_prompt {
                     tokio::time::timeout(Duration::from_secs(330), job.codex_thread(&ctx,question))
                         .await.context("Codex timed out. Check the thread before retrying.")?
+                }else if let Some(label)=point_target {
+                    job.point(&ctx,label).await
                 }else if let Some(DirectTool::Research{mode})=direct{
                     self.lock.hands_off(ticket);
                     job.web_search(&ctx,goal,mode).await
@@ -3019,6 +3037,34 @@ impl Run<'_> {
         );
         Ok(())
     }
+    /// Retry transient OS focus handoff errors (for example right as the
+    /// approval card closes) with bounded backoff, failing closed if focus
+    /// still does not settle on the pinned window.
+    async fn focus_with_retry(&self, window: &WindowInfo, after_review: bool) -> Result<()> {
+        let delays: &[u64] = if after_review {
+            &[0, 35, 85, 160]
+        } else {
+            &[0, 40, 100]
+        };
+        let mut last = None;
+        for (idx, delay) in delays.iter().enumerate() {
+            if *delay > 0 {
+                tokio::time::sleep(Duration::from_millis(*delay)).await;
+            }
+            self.ready().await?;
+            let dev = self.engine.device.clone();
+            let pinned = window.clone();
+            match tokio::task::spawn_blocking(move || dev.focus(&pinned)).await? {
+                Ok(()) => return Ok(()),
+                Err(error) if idx + 1 < delays.len() && transient_focus_error(&error) => {
+                    last = Some(error);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Err(last.unwrap_or_else(|| anyhow::anyhow!("Focus changed, run the step again")))
+    }
+
     // The approval belongs to the original target. Physical input can pause
     // a run while the OS is focusing or scanning. Wait for explicit Resume
     // and start those checks over, even if Resume arrived during the scan.
@@ -3035,9 +3081,8 @@ impl Run<'_> {
             loop {
                 self.ready().await?;
                 let sequence = engine.lock.sequence();
-                let dev = engine.device.clone();
-                let pinned = window.clone();
-                tokio::task::spawn_blocking(move || dev.focus(&pinned)).await??;
+                self.focus_with_retry(window, approval_deadline.is_some())
+                    .await?;
                 let visual = matches!(action.target.role.as_str(), "grid" | "ocr");
                 let latest = self
                     .agent_observation(visual, Some((window.pid, window.id)))
@@ -3185,6 +3230,10 @@ impl Run<'_> {
                         json!({"message":format!("Preview · {label}. No input sent."),"proposed":label,"needs_drive":self.mode==Mode::DryRun}),
                     );
                 }
+                ensure!(
+                    c.p.screen,
+                    "Enable screen access (Read the active window) to control desktop apps"
+                );
                 engine.device.require_control()?;
                 self.ready().await?;
                 let dev = engine.device.clone();
@@ -3230,11 +3279,17 @@ impl Run<'_> {
                     }
                     if !frame.restricted && !guard::private_frame(&frame) {
                         self.check_instructions(&frame, false)?;
+                        let rect =
+                            if matches!(shortcut, crate::controls::DirectShortcut::Scroll { .. }) {
+                                frame.scroll_rect()
+                            } else {
+                                frame.window.bounds
+                            };
                         let target = Target {
                             id: "win".into(),
                             role: "window".into(),
                             label: frame.window.app.clone(),
-                            rect: frame.window.bounds,
+                            rect,
                             ..Default::default()
                         };
                         let (gesture, done, step, choice) = match shortcut {

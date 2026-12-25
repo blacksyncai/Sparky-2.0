@@ -2448,6 +2448,9 @@ async fn a_launch_alone_cannot_verify_writing_or_calculation() {
                 AgentMove::Done {
                     answer: "I finished the entire task".into(),
                 },
+                AgentMove::Done {
+                    answer: "I finished the entire task".into(),
+                },
             ],
         );
         let err = lab.run(goal).await.unwrap_err().to_string();

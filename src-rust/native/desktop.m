@@ -2060,8 +2060,73 @@ void rd_request(int kind) {
         });
     }
 }
+static void raiseWindowById(int pid, unsigned int wid) {
+    if (!AXIsProcessTrusted() || pid <= 0 || wid == 0)
+        return;
+    CGRect targetBounds = CGRectZero;
+    BOOL foundBounds = NO;
+    for (NSDictionary *entry in visibleWindows()) {
+        if ([entry[(id)kCGWindowOwnerPID] intValue] == pid &&
+            [entry[(id)kCGWindowNumber] unsignedIntValue] == wid) {
+            targetBounds = windowRect(entry);
+            foundBounds = YES;
+            break;
+        }
+    }
+    if (!foundBounds)
+        return;
+    AXUIElementRef app = axApplication(pid, 0.12);
+    if (!app)
+        return;
+    CFTypeRef listed = NULL;
+    if (AXUIElementCopyAttributeValue(app, kAXWindowsAttribute, &listed) == kAXErrorSuccess && listed) {
+        NSArray *windows = CFBridgingRelease(listed);
+        for (id win in windows) {
+            CGRect frame = axBounds((__bridge AXUIElementRef)win);
+            if (nearlySameFrame(frame, targetBounds)) {
+                AXUIElementSetAttributeValue((__bridge AXUIElementRef)win, kAXMainAttribute, kCFBooleanTrue);
+                AXUIElementPerformAction((__bridge AXUIElementRef)win, kAXRaiseAction);
+                break;
+            }
+        }
+    }
+    CFRelease(app);
+}
+static BOOL windowVisible(int pid, unsigned int wid) {
+    for (NSDictionary *entry in visibleWindows()) {
+        if ([entry[(id)kCGWindowOwnerPID] intValue] == pid &&
+            [entry[(id)kCGWindowNumber] unsignedIntValue] == wid)
+            return YES;
+    }
+    return NO;
+}
 bool rd_focus(int pid, unsigned int wid) {
     @autoreleasepool {
+        if (!windowVisible(pid, wid))
+            return false;
+        // A closing confirmation card may still be finishing orderOut on the main
+        // thread when focus restoration begins. Wait briefly for a clean handoff.
+        for (int wait = 0; wait < 15; wait++) {
+            NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
+            if (!front) {
+                usleep(8000);
+                continue;
+            }
+            if (front.processIdentifier == pid) {
+                if ([top()[@"id"] unsignedIntValue] == wid)
+                    return true;
+                raiseWindowById(pid, wid);
+                usleep(12000);
+                if ([top()[@"id"] unsignedIntValue] == wid)
+                    return true;
+                return false;
+            }
+            if (front.processIdentifier != getpid())
+                return false;
+            if ([top()[@"id"] unsignedIntValue] == wid)
+                break;
+            usleep(8000);
+        }
         if ([top()[@"id"] unsignedIntValue] != wid)
             return false;
         NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
@@ -2073,15 +2138,22 @@ bool rd_focus(int pid, unsigned int wid) {
         if (!target)
             return false;
         // macOS may decline an activation that the active app did not offer.
-        for (int attempt = 0; attempt < 2; attempt++) {
+        for (int attempt = 0; attempt < 3; attempt++) {
             onMain(^{
                 [NSApp yieldActivationToApplication:target];
                 [target activateWithOptions:0];
             });
-            for (int i = 0; i < 125; i++) {
+            if (attempt >= 1)
+                raiseWindowById(pid, wid);
+            for (int i = 0; i < 100; i++) {
                 pid_t now = NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
-                if (now == pid)
-                    return true;
+                if (now == pid) {
+                    if ([top()[@"id"] unsignedIntValue] != wid) {
+                        raiseWindowById(pid, wid);
+                        usleep(10000);
+                    }
+                    return [top()[@"id"] unsignedIntValue] == wid;
+                }
                 if (now != getpid())
                     return false;
                 usleep(4000);

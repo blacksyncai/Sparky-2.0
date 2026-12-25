@@ -90,6 +90,12 @@ pub fn preview(request: &str, context: Context) -> Preview {
     if let Some(prompt) = codex_thread::prompt(goal) {
         return fixed("codex.thread", prompt);
     }
+    if let Some(label) = explicit::parse_point(goal) {
+        return Preview {
+            reads_screen: true,
+            ..fixed("guide.point", label)
+        };
+    }
     let delegated = discovery::grok_prompt(goal, context.voice);
     if discovery::x_task(goal) && (delegated.is_none() || discovery::ranks_posts(goal)) {
         return fixed("x.research", "");
