@@ -1575,6 +1575,8 @@ pub struct Runtime {
     pub store: Store,
     pub http: Client,
     pub keys: RwLock<Keys>,
+    keychain_wait: std::sync::atomic::AtomicBool,
+    keys_rev: std::sync::atomic::AtomicU64,
     // A live task, call or connection test pins its provider, credential and policy.
     connection: Arc<tokio::sync::RwLock<()>>,
     pub prefs: RwLock<Prefs>,
@@ -1614,6 +1616,8 @@ impl Runtime {
             store: Store::open(&dir)?,
             http: http(),
             keys: RwLock::new(keys),
+            keychain_wait: std::sync::atomic::AtomicBool::new(false),
+            keys_rev: std::sync::atomic::AtomicU64::new(0),
             connection: Default::default(),
             prefs: RwLock::new(prefs),
             mode: Mutex::new(Mode::DryRun),
@@ -1629,7 +1633,55 @@ impl Runtime {
             results: Mutex::default(),
         })
     }
+    pub fn set_keychain_wait(&self, waiting: bool) {
+        self.keychain_wait
+            .store(waiting, std::sync::atomic::Ordering::Release);
+    }
+    pub fn keychain_waiting(&self) -> bool {
+        self.keychain_wait
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+    pub fn require_keys_ready(&self) -> Result<()> {
+        ensure!(!self.keychain_waiting(), crate::settings::KEYCHAIN_WAIT);
+        Ok(())
+    }
+    pub fn keys_rev(&self) -> u64 {
+        self.keys_rev.load(std::sync::atomic::Ordering::Acquire)
+    }
+    pub fn bump_keys_rev(&self) -> u64 {
+        self.keys_rev
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
+            + 1
+    }
+    pub fn replace_keys(&self, next: Keys) -> u64 {
+        *self.keys.write().unwrap() = next;
+        self.bump_keys_rev()
+    }
+    /// Apply delayed Keychain keys once macOS finishes answering, without
+    /// clobbering any credential edits the user made while waiting.
+    pub async fn complete_keychain_load(
+        &self,
+        loaded_prefs: Prefs,
+        loaded_keys: Keys,
+        initial_rev: u64,
+        initial_prefs: &Prefs,
+    ) {
+        let _guard = self.connection.clone().write_owned().await;
+        if self.keys_rev() == initial_rev {
+            self.replace_keys(loaded_keys);
+            if !self.dir.join("settings.json").is_file() {
+                let mut current = self.prefs.write().unwrap();
+                if *current == *initial_prefs {
+                    guard::set_incognito_shield(loaded_prefs.incognito_shield);
+                    *current = loaded_prefs;
+                }
+            }
+        }
+        self.set_keychain_wait(false);
+        self.event("settings", self.snapshot());
+    }
     pub fn session(&self) -> Result<tokio::sync::OwnedRwLockReadGuard<()>> {
+        self.require_keys_ready()?;
         self.connection
             .clone()
             .try_read_owned()
@@ -1644,7 +1696,11 @@ impl Runtime {
     /// The UI is the only caller. Keep changing modes independent of a live
     /// call, but serialize the decision with the start of each desktop task.
     pub fn select_mode(&self, mode: Mode, setup: bool) -> Result<()> {
-        let _session = self.session()?;
+        let _session = self
+            .connection
+            .clone()
+            .try_read_owned()
+            .context("Finish the connection change first")?;
         {
             let mut active_mode = self.mode.lock().unwrap();
             ensure!(
@@ -1684,10 +1740,15 @@ impl Runtime {
     pub fn snapshot(&self) -> Value {
         let p = self.preferences();
         let k = self.secrets();
+        let keychain_wait = self.keychain_waiting();
         // What the chosen execution model still needs, in plain words, or
         // nothing. The bar shows this instead of "Ready" on a fresh install.
-        let needs = crate::connections::needs(&p, &k);
-        json!({"prefs":p,"settings_recovery":p.recovery,"executor":p.executor(),"settings_id":signature(&p),"keys":k.status(),"sources":k.sources(),"router_key":k.present("openrouter"),"local_key_tested":k.tested_local_key(&p).is_some(),"mode":*self.mode.lock().unwrap(),"state":self.lock.state(),
+        let needs = if keychain_wait {
+            String::new()
+        } else {
+            crate::connections::needs(&p, &k)
+        };
+        json!({"prefs":p,"settings_recovery":p.recovery,"keychain_wait":keychain_wait,"executor":p.executor(),"settings_id":signature(&p),"keys":k.status(),"sources":k.sources(),"router_key":k.present("openrouter"),"local_key_tested":k.tested_local_key(&p).is_some(),"mode":*self.mode.lock().unwrap(),"state":self.lock.state(),
                "permissions":self.device.permissions(),"cost":self.store.today().unwrap_or_default(),"claude_token":k.present("claude"),"needs":needs,"appearance":crate::theme::appearance(p.theme)})
     }
     pub async fn interruptible<T>(
@@ -1900,6 +1961,7 @@ impl Runtime {
         chat: Option<&Mutex<Chat>>,
         local_editor_help: bool,
     ) -> Result<Value> {
+        self.require_keys_ready()?;
         let p = self.preferences();
         let k = self.secrets();
         ensure!(p.screen, "Enable screen context in Connections");
