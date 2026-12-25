@@ -7,6 +7,31 @@ All notable changes to Hover are documented here.
 ### Models
 - Mistral is a provider in **Connections > Execution**, with its own key (`MISTRAL_API_KEY` or the system credential store) and model list.
 
+## [0.9.14] - 2026-12-25
+
+### Browser tabs, side-by-side apps and multi-display targeting
+- Replaced unordered Chrome tab-count checks with ordered tab-strip identity verification (`tab_closed_exact`, `tab_selected_exact`, `tab_moved_exact`, `tab_added_exact`). Closing or switching a tab now verifies the exact intended tab ID and strip order twice before reporting success.
+- Added local tab commands to switch tabs (`next tab`, `previous tab`, `first/last tab`, `tab N`, named tab), move or reorder tabs (`move this tab left/right/start/end`, detach to a new window or display), and close tabs with Safety review. Upgraded keyboard shortcut modifiers on macOS and Windows (`Cmd`/`Ctrl`/`Alt`/`Shift`) and Windows UIA tab recognition.
+- Added explicit named-browser activation for side-by-side apps (such as Chrome beside Terminal): naming the browser activates that single visible non-private window and re-verifies it before acting, while generic tab commands with Terminal in front fail closed and name the front app locally.
+- Added `Display.bounds` geometry and 3-display spatial and numbered targeting (`left`, `right`, `middle`, `top`, `bottom`, `display 1/2/3`) with fail-closed ambiguity handling.
+
+### Safety diagnostics, false-positive reduction and scroll review
+- Fixed `read_window` window selection on macOS to honor the last active external app instead of picking an unrelated topmost window, and prevented cross-boundary `all_text()` concatenation from falsely combining unrelated UI controls while keeping proximate split-span injection detection intact.
+- Local safety stops now log a local-only `blocked` Activity entry naming the inspected app, source, and fixed safety category without storing or sending raw screen text, sensitive titles, or pixels. Tightened over-broad injection patterns (`no reviews`, bare `before continuing`) and split `SENSITIVE` app-only vs browser-title checks without weakening credential, private-window, or genuine prompt-injection protections.
+- Extended local read-only VS Code guidance to general screen-read questions while keeping desktop actions blocked when permission controls are visible.
+- Generalized safe local window-scroll handling on non-sensitive, non-private, non-injected windows where accessibility answered cleanly (even on dense pages over 240 controls) to avoid repeated `Approve once` cards. Added PR #16's unresolved committing-action guard to prevent double-sending after an unconfirmed commit.
+
+### Desktop focus handoff, multi-step tasks, Windows typing and local pointing
+- Fixed post-approval card-dismiss vs focus races on macOS (`rd_focus` bounded retry and `AXRaise`) and Windows (`focus()` retry and foreground restoration), aborting with zero input if another app takes focus.
+- Fixed Windows post-launch window tracking (`launch_info` HWND identity and `launched_view` settle-wait), multi-step continuation verbs (`solve`, `calculate`, `write`, `enter`, `put`, `fill`, `search`), and non-disappearing stateful control tolerance (such as Calculator operator keys) while keeping verification honest.
+- Expanded Windows typing beyond blank Notepad to support non-blank writable `RichEditD2DPT` append and writable UIA Document controls behind Safety review with 150 ms typed-prefix checkpoint polling, keeping editable-field OCR suppression strictly intact.
+- Improved macOS TextEdit typing to allow common words/punctuation and handle TextEdit's Open Panel (`New Document`), normalized leading unread counts in window titles, calibrated cross-app 3-tier scroll units (`small`, `normal`, `large`, `page`) targeting the document pane, and ported exact local control pointing (`engine/explicit.rs`).
+
+### Setup, Keychain startup, floating bar, voice receipts and docs
+- Added non-blocking macOS Keychain startup (`Waiting for keychain`) that gates all provider, voice, research, Studio, and Decision 2 calls until keys resolve and guards against clobbering user edits via `keys_rev`.
+- Auto-expanded the compact widget pill on error, blocked, or unverified outcomes with direct `Open Activity` and `Check Hover` buttons; improved floating bar reveal (`[NSApp activate]`, `makeKeyAndOrderFront`, cursor-display anchoring, `visibleFrame` clamping, `Reset bar position` tray item, and shortcut-conflict notice).
+- Improved stale macOS TCC recovery in Check Hover (showing repair steps, `Quit Hover`, and copyable `tccutil` reset commands), clarified provider 401/Ollama/OpenAI errors, added a 1-click explicit voice enable suggestion when a voice key exists in `Text only` (never auto-switching), added redacted local-only heard-vs-routed voice receipts, raised Gemini VAD silence duration to 650 ms, and refreshed `README.md`, `START-HERE.md`, and `docs/VERIFICATION.md`.
+
 ## [0.9.13] - 2026-12-24
 
 ### Local models and app launches

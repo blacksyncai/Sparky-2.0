@@ -16,24 +16,9 @@ pub(super) fn current_tab_request(goal: &str) -> bool {
 }
 
 // A disappearing button or a positive planner response is not proof that
-// a tab disappeared. Compare twice in the pinned window. Only report count.
-pub(super) fn one_tab_removed(
-    before: &BTreeSet<u64>,
-    mut read: impl FnMut() -> Option<BTreeSet<u64>>,
-) -> bool {
-    for delay in [0, 60, 120, 240, 360] {
-        std::thread::sleep(Duration::from_millis(delay));
-        let Some(now) = read() else { return false };
-        if &now == before {
-            continue;
-        }
-        if now.is_empty() || now.len() + 1 != before.len() || !now.is_subset(before) {
-            return false;
-        }
-        std::thread::sleep(Duration::from_millis(60));
-        return read().as_ref() == Some(&now);
-    }
-    false
+// the intended tab disappeared. Preserve strip order and compare twice.
+pub(super) fn one_tab_removed(before: &[u64], read: impl FnMut() -> Option<Vec<u64>>) -> bool {
+    tabs::ordered_one_tab_removed(before, read)
 }
 
 // Accept only a literal title and an explicit browser. Never derive a close
@@ -119,6 +104,7 @@ impl Run<'_> {
         }
         let mut action = Action::resolve(&frame, &step, &pick)?;
         action.gesture = gesture;
+        action.target.rect = frame.scroll_rect();
         action.target.label = action.description();
         match verdict {
             Verdict::Allow => {
@@ -194,6 +180,39 @@ impl Run<'_> {
         );
         self.log("routing", &proposal, "", None, None, None)?;
         let mut frame = self.agent_observation(false, None).await?;
+        if frame.window.app != "Google Chrome" {
+            let dev = engine.device.clone();
+            let redactor = c.k.redactor.clone();
+            let origin = self.origin;
+            if let Ok(tabs::WindowTarget::Bound {
+                window: chrome_win,
+                needs_activation: true,
+                ..
+            }) = tokio::task::spawn_blocking(move || {
+                tabs::resolve_browser_window(
+                    dev.as_ref(),
+                    Some("Google Chrome"),
+                    None,
+                    None,
+                    None,
+                    origin,
+                    &redactor,
+                )
+            })
+            .await?
+            {
+                let dev = engine.device.clone();
+                let win = chrome_win.clone();
+                if tokio::task::spawn_blocking(move || dev.activate_window(&win))
+                    .await?
+                    .unwrap_or(false)
+                {
+                    frame = self
+                        .agent_observation(false, Some((chrome_win.pid, chrome_win.id)))
+                        .await?;
+                }
+            }
+        }
         let window = frame.window.clone();
         ensure!(
             window.app == "Google Chrome",
@@ -204,13 +223,18 @@ impl Run<'_> {
         let name = title.to_owned();
         let target =
             tokio::task::spawn_blocking(move || dev.chrome_close_target(&pinned, &name)).await??;
-        let original: BTreeSet<_> = target.ids.iter().copied().collect();
-        let mut remaining = original.clone();
+        let original_set: BTreeSet<_> = target.ids.iter().copied().collect();
+        let original_ordered = target.ids.clone();
+        let remaining_ordered: Vec<u64> = original_ordered
+            .iter()
+            .copied()
+            .filter(|&id| id != target.tab)
+            .collect();
         ensure!(
-            original.len() > 1
-                && original.len() == target.ids.len()
-                && !original.contains(&0)
-                && remaining.remove(&target.tab)
+            original_set.len() > 1
+                && original_set.len() == original_ordered.len()
+                && !original_set.contains(&0)
+                && remaining_ordered.len() + 1 == original_ordered.len()
                 && target.rect.valid()
                 && window.bounds.contains(target.rect.center()),
             "Could not verify the Chrome tab and its Close button."
@@ -272,15 +296,16 @@ impl Run<'_> {
             self.ready().await?;
             let dev = engine.device.clone();
             let pinned = window.clone();
-            let now =
-                tokio::task::spawn_blocking(move || post_tabs::tab_snapshot(dev.as_ref(), &pinned))
-                    .await??;
-            if now == remaining {
+            let now = tokio::task::spawn_blocking(move || {
+                post_tabs::tab_ids_ordered(dev.as_ref(), &pinned)
+            })
+            .await??;
+            if now == remaining_ordered {
                 let answer = "Closed the named Chrome tab.";
                 self.log(
                     "verified",
                     answer,
-                    "Verified all other tab identities",
+                    "Verified exact tab removal and remaining ordered tab identities",
                     None,
                     None,
                     None,
@@ -288,7 +313,7 @@ impl Run<'_> {
                 return Ok(json!({"answer":answer,"closed":1,"verified":true}));
             }
             ensure!(
-                now == original,
+                now == original_ordered,
                 "Chrome tabs changed unexpectedly. Check the tab strip."
             );
         }

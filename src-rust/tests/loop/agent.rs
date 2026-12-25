@@ -412,6 +412,12 @@ impl DesktopDriver for Device {
                     name: format!("Screen {id}"),
                     primary: id == 1,
                     widget: id == 1,
+                    bounds: Rect {
+                        x: (id as f64 - 1.0) * 1920.,
+                        y: 0.,
+                        w: 1920.,
+                        h: 1080.,
+                    },
                     windows: if id == 1 {
                         vec![
                             WindowInfo {
@@ -449,6 +455,12 @@ impl DesktopDriver for Device {
             name: "Main".into(),
             primary: true,
             widget: true,
+            bounds: Rect {
+                x: 0.,
+                y: 0.,
+                w: 1920.,
+                h: 1080.,
+            },
             windows: (1..=count)
                 .map(|id| WindowInfo {
                     id: id as u64,
@@ -2448,6 +2460,9 @@ async fn a_launch_alone_cannot_verify_writing_or_calculation() {
                 AgentMove::Done {
                     answer: "I finished the entire task".into(),
                 },
+                AgentMove::Done {
+                    answer: "I finished the entire task".into(),
+                },
             ],
         );
         let err = lab.run(goal).await.unwrap_err().to_string();
@@ -3474,7 +3489,12 @@ async fn tab_closure_with_terminal_in_front() {
                 .unwrap_err()
                 .to_string();
             assert!(err.contains("to the front"), "{goal}: {err}");
-            assert!(!err.contains("Terminal") && !err.contains("I closed"));
+            assert!(!err.contains("I closed"), "{goal}: {err}");
+            if origin == Origin::Voice {
+                assert!(!err.contains("Terminal"), "{goal}: {err}");
+            } else if goal == "Close this tab" {
+                assert!(err.contains("Terminal"), "{goal}: {err}");
+            }
         }
         assert!(lab.screens().is_empty() && lab.plan.route_views.lock().unwrap().is_empty());
         assert_eq!((lab.clicks(), lab.launches()), (0, 0));
@@ -3493,6 +3513,12 @@ async fn current_tab_closure_needs_more_than_a_planner_claim_or_changed_button()
         (vec![vec![1, 2, 3], vec![1]], true, 1, false),
         (
             vec![vec![1, 2, 3], vec![1, 2, 3], vec![1, 3], vec![3, 1]],
+            true,
+            1,
+            false,
+        ),
+        (
+            vec![vec![1, 2, 3], vec![1, 2, 3], vec![1, 3], vec![1, 3]],
             true,
             1,
             true,

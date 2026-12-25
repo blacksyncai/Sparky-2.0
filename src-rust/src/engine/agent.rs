@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 #[derive(Default)]
 pub(super) struct ActionChecks {
     joined: bool,
-    tabs: Option<std::collections::BTreeSet<u64>>,
+    tabs: Option<Vec<u64>>,
 }
 
 pub(super) fn window_pick(choice: &str) -> Pick {
@@ -76,10 +76,10 @@ fn textedit_area(f: &Frame) -> Option<&Target> {
 // text as a literal, or infer that a file picker is a document.
 pub(super) fn new_textedit(goal: &str) -> Option<&str> {
     static COMMAND: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r#"(?i)^(?:please )?(?:open|launch) textedit (?:and|then|and then) type ["“]([a-z]+(?: [a-z]+)*)["”] (?:inside|in|into) a new (?:textedit )?document[.!]?$"#).unwrap()
+        regex::Regex::new(r#"(?i)^(?:please )?(?:open|launch) textedit (?:and|then|and then) type ["“]([A-Za-z0-9][A-Za-z0-9 ,.!?'’:-]{0,119})["”] (?:inside|in|into) a new (?:textedit )?document[.!]?$"#).unwrap()
     });
-    let text = COMMAND.captures(goal)?.get(1)?.as_str();
-    (short_literal(text) && !guard::injected(text)).then_some(text)
+    let text = COMMAND.captures(goal)?.get(1)?.as_str().trim();
+    (quoted_literal(text) && !guard::injected(text)).then_some(text)
 }
 
 fn untitled_document(frame: &Frame) -> Option<&Target> {
@@ -95,6 +95,24 @@ fn untitled_document(frame: &Frame) -> Option<&Target> {
     textedit_area(frame)
 }
 
+/// On modern macOS, cold-launching TextEdit often opens an Open/iCloud panel
+/// with a single "New Document" button instead of a blank Untitled window.
+fn textedit_new_document_button(frame: &Frame) -> Option<&Target> {
+    if frame.window.app != "TextEdit"
+        || !frame.source.starts_with("Accessibility")
+        || frame.source.contains("(partial)")
+        || frame.restricted
+        || textedit_area(frame).is_some()
+    {
+        return None;
+    }
+    let mut matches = frame.targets.iter().filter(|t| {
+        t.is_button_or_link() && !t.protected && t.label.trim().eq_ignore_ascii_case("New Document")
+    });
+    let btn = matches.next()?;
+    matches.next().is_none().then_some(btn)
+}
+
 // Limit local binding to short literal words. Leave destinations, conditions,
 // references and follow-up actions to the normal planner.
 fn textedit_literal<'a>(goal: &'a str, f: &Frame) -> Option<(&'a str, String)> {
@@ -103,11 +121,24 @@ fn textedit_literal<'a>(goal: &'a str, f: &Frame) -> Option<(&'a str, String)> {
     }
     let area = textedit_area(f)?;
     static LITERAL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"(?i)^(?:type ([a-z]+(?: [a-z]+)*)|write the words ([a-z]+(?: [a-z]+)*) in this textedit document)$").unwrap()
+        regex::Regex::new(r"(?i)^(?:type ([A-Za-z0-9][A-Za-z0-9 ,.!?'’:-]{0,119})|write the words ([A-Za-z0-9][A-Za-z0-9 ,.!?'’:-]{0,119}) in this textedit document)$").unwrap()
     });
     let parts = LITERAL.captures(goal)?;
-    let text = parts.get(1).or_else(|| parts.get(2))?.as_str();
-    short_literal(text).then(|| (text, area.id.clone()))
+    let text = parts.get(1).or_else(|| parts.get(2))?.as_str().trim();
+    (short_literal(text) && !guard::injected(text)).then(|| (text, area.id.clone()))
+}
+
+/// Quoted text in `new_textedit` explicitly delimits the string, so ordinary
+/// prose words ("to", "my", "and") and basic punctuation are allowed while
+/// secrets, credentials and unsafe command words remain excluded.
+fn quoted_literal(text: &str) -> bool {
+    static SENSITIVE_WORDS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?i)\b(?:clipboard|password|passcode|secret|token|credential|api[ _-]?key)\b",
+        )
+        .unwrap()
+    });
+    !text.is_empty() && text.len() <= 120 && !SENSITIVE_WORDS.is_match(text)
 }
 
 fn short_literal(text: &str) -> bool {
@@ -120,7 +151,7 @@ fn short_literal(text: &str) -> bool {
         ))
         .unwrap()
     });
-    text.len() <= 64 && !RESERVED.is_match(text)
+    !text.is_empty() && text.len() <= 64 && !RESERVED.is_match(text)
 }
 
 /// The `done`-th directive of the request, when the whole request is free of
@@ -180,25 +211,44 @@ fn one_line(text: &str) -> Option<String> {
 }
 
 fn has_followup(goal: &str) -> bool {
+    static INFINITIVE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)\bto\s+(?:click|tap|press|type|paste|scroll|drag|double[ -]click|solve|calculate|compute|write|enter|put|fill|search|close|select|open|find)\b").unwrap()
+    });
     let q = goal.to_lowercase();
     [" then ", " and ", " followed by ", ", ", ";", " after "]
         .iter()
         .any(|word| q.contains(word))
+        || INFINITIVE.is_match(&q)
 }
 /// Explicit input verbs in the request.
 fn input_verbs(goal: &str) -> usize {
-    required_inputs(goal, 0)
+    required_inputs(goal, 0, false)
 }
 // A planner cannot claim a whole sequence finished after just opening
 // an app. Count explicit input verbs, without treating a requested summary
-// or a single "open the browser and search" as another physical action.
+// or a single "open the browser and search" URL navigation as another physical action.
 fn required_actions(goal: &str, submissions: usize) -> usize {
-    let clean = navigation::without_prefix(goal);
-    (required_inputs(goal, submissions) + usize::from(wants_navigation(&clean))).max(1)
+    required_actions_for(goal, submissions, false)
 }
-fn required_inputs(goal: &str, submissions: usize) -> usize {
+fn required_actions_for(goal: &str, submissions: usize, launched_app: bool) -> usize {
+    let clean = navigation::without_prefix(goal);
+    (required_inputs(goal, submissions, launched_app) + usize::from(wants_navigation(&clean)))
+        .max(1)
+}
+fn required_inputs(goal: &str, submissions: usize, launched_app: bool) -> usize {
     static INPUT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"(?i)(?:^|\bthen\s+|\band\s+|;\s*)(?:(?:please|also)\s+)?(?:double[ -]click|click|tap|type|paste|press|drag|scroll)\s+").unwrap()
+        regex::Regex::new(concat!(
+            r"(?i)(?:^|\bthen\s+|\band\s+|\bto\s+|[,;]\s*)(?:(?:please|also)\s+)?",
+            r"(?:double[ -]click|click|tap|type|paste|press|drag|scroll|",
+            r"solve|calculate|compute|write|enter|put|fill|close|select)\s+"
+        ))
+        .unwrap()
+    });
+    static SEARCH_AFTER_APP: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?i)(?:\bthen\s+|\band\s+|\bto\s+|[,;]\s*)(?:(?:please|also)\s+)?search\s+",
+        )
+        .unwrap()
     });
     // Typing focuses its own field, and a drag is one gesture. "Scroll down
     // and click Pricing" can be done without scrolling.
@@ -234,13 +284,22 @@ fn required_inputs(goal: &str, submissions: usize) -> usize {
         }
         typed = action.ends_with("type") || action.ends_with("paste");
     }
+    if launched_app && SEARCH_AFTER_APP.is_match(&clean) {
+        n += 1;
+    }
     n
 }
 /// Only a named app followed by an explicit input can supply its own
 /// destination. Instructions referring to the source still need the source.
 pub(super) fn first_app(goal: &str) -> Option<String> {
     static START: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"(?i)^((?:open|launch|bring up|switch (?:over )?to|pull up|focus|start) [^,;\n]{1,64}?)(?:,? (?:and then|then|and) |; )(?:please )?(?:click|tap|press|type|paste|scroll|double[ -]click|drag) .+$").unwrap()
+        regex::Regex::new(concat!(
+            r"(?i)^((?:open|launch|bring up|switch (?:over )?to|pull up|focus|start) [^,;\n]{1,64}?)",
+            r"(?:,? (?:and then|then|and) |; |\s+to\s+)(?:please )?",
+            r"(?:click|tap|press|type|paste|scroll|double[ -]click|drag|",
+            r"solve|calculate|compute|write|enter|put|fill|search|close|select)\s+.+$"
+        ))
+        .unwrap()
     });
     let command = navigation::without_prefix(goal);
     let start = START.captures(&command)?;
@@ -395,6 +454,54 @@ fn may_change_nothing(gesture: &Gesture) -> bool {
     }
 }
 
+/// Stateful keypad buttons (for example Calculator's "+" or "Multiply" operator)
+/// often hold their state without mutating visible display text until the next
+/// operand arrives. Keep `verified: false` honest while allowing the sequence to proceed.
+fn may_defer_visible_change(before: &Frame, action: &Action) -> bool {
+    if may_change_nothing(&action.gesture) {
+        return true;
+    }
+    if !matches!(action.gesture, Gesture::Click)
+        || action.target.editable
+        || action.target.protected
+        || guard::danger(&action.target.label)
+        || !navigation::same_app("Calculator", &before.window.app)
+    {
+        return false;
+    }
+    matches!(
+        action.target.label.trim().to_ascii_lowercase().as_str(),
+        "+" | "-"
+            | "−"
+            | "*"
+            | "×"
+            | "/"
+            | "÷"
+            | "plus"
+            | "add"
+            | "minus"
+            | "subtract"
+            | "multiply"
+            | "multiply by"
+            | "times"
+            | "divide"
+            | "divide by"
+            | "percent"
+            | "%"
+            | "plus minus"
+            | "negate"
+            | "decimal"
+            | "decimal separator"
+            | "."
+            | "memory store"
+            | "memory add"
+            | "memory subtract"
+            | "ms"
+            | "m+"
+            | "m-"
+    )
+}
+
 const MOVED: &str = "The target moved or the screen changed. I discarded the action.";
 
 fn targets_window(gesture: &Gesture) -> bool {
@@ -441,11 +548,13 @@ impl Run<'_> {
         }
         Ok(frame)
     }
-    // macOS may activate a process before WindowServer has published a usable
-    // window. Wait only immediately after an app launch. Never retry an input,
-    // a guard refusal or a change of app or window.
+    // macOS and Windows may activate a process before the window server or UIA
+    // publishes a usable window (for example UWP Store apps hosted by
+    // ApplicationFrameHost.exe). Wait only immediately after an app launch.
+    // Never retry an input, a guard refusal or a change of app or window.
     async fn launched_view(&mut self, pid: u32, mut id: u64, pixels: bool) -> Result<Frame> {
         let start = Instant::now();
+        let is_windows = self.engine.device.supports().platform == "windows";
         for at in [0, 60, 160, 340, 600, 950, 1450, 2100, 3000] {
             tokio::time::sleep(Duration::from_millis(at).saturating_sub(start.elapsed())).await;
             self.ready().await?;
@@ -453,17 +562,41 @@ impl Run<'_> {
             if id == 0 {
                 let dev = self.engine.device.clone();
                 let info = tokio::task::spawn_blocking(move || dev.launch_info(None)).await??;
+                if info.pid == 0 {
+                    continue;
+                }
                 ensure!(
                     info.pid == pid,
                     "Focus changed during launch. No follow-up input sent."
                 );
-                if info.window == 0 {
+                if info.window == 0 && !is_windows {
                     continue;
                 }
                 id = info.window.into();
             }
             match self.agent_observation(pixels, Some((pid, id))).await {
-                Err(e) if e.to_string() == "Focus a desktop window first" => continue,
+                Err(e)
+                    if matches!(
+                        e.to_string().as_str(),
+                        "Focus a desktop window first"
+                            | "Choose an application window"
+                            | "Window changed during scan"
+                            | "Windows could not inspect this window"
+                    ) =>
+                {
+                    continue;
+                }
+                Ok(frame)
+                    if is_windows
+                        && (frame
+                            .window
+                            .app
+                            .eq_ignore_ascii_case("ApplicationFrameHost.exe")
+                            || (frame.targets.is_empty() && frame.spans.is_empty()))
+                        && at < 3000 =>
+                {
+                    continue;
+                }
                 other => return other,
             }
         }
@@ -489,11 +622,17 @@ impl Run<'_> {
         let mut last_verified = false;
         let mut launched_app = false;
         let mut moved = 0;
+        // A window where a committing action was sent and the result is still unknown.
+        let mut unresolved: Option<(u32, u64)> = None;
+        let mut looked_up = false;
         let current_view = references_current_view(goal);
         let navigation_first = initial_view.is_none() && wants_navigation(goal) && !current_view;
         let close_tab = chrome::current_tab_request(goal);
-        let mac = engine.device.supports().platform == "macos";
+        let platform_name = engine.device.supports().platform;
+        let mac = platform_name == "macos";
+        let win_os = platform_name == "windows";
         let new_document = mac.then(|| new_textedit(goal)).flatten();
+        let mut clicked_textedit_new = false;
         if new_document.is_some() {
             ensure!(
                 self.origin == Origin::Local && self.literal_shortcut && navigation_first,
@@ -591,9 +730,24 @@ impl Run<'_> {
                 }
             }
             let start = Instant::now();
-            let insertion = if let Some(text) = new_document.filter(|_| turn > 1) {
+            let textedit_open_panel = if new_document.is_some()
+                && turn == 2
+                && !clicked_textedit_new
+                && observed.as_ref().and_then(untitled_document).is_none()
+            {
+                observed
+                    .as_ref()
+                    .and_then(textedit_new_document_button)
+                    .map(|btn| btn.id.clone())
+            } else {
+                None
+            };
+            let insertion = if let Some(text) =
+                new_document.filter(|_| turn > 1 && textedit_open_panel.is_none())
+            {
+                let expected_turn = if clicked_textedit_new { 3 } else { 2 };
                 let area = observed.as_ref()
-                    .filter(|_| turn == 2)
+                    .filter(|_| turn == expected_turn)
                     .and_then(untitled_document)
                     .context("Couldn’t verify a new, blank TextEdit document. Open a blank document with Command+N, then ask only for the text. No text sent.")?;
                 Some((text, area.id.clone()))
@@ -609,6 +763,17 @@ impl Run<'_> {
                 (
                     AgentMove::OpenApp {
                         app: "TextEdit".into(),
+                        reason: String::new(),
+                    },
+                    None,
+                )
+            } else if let Some(button_id) = textedit_open_panel {
+                clicked_textedit_new = true;
+                (
+                    AgentMove::Click {
+                        goal: "Click New Document".into(),
+                        target: Some(button_id),
+                        double: false,
                         reason: String::new(),
                     },
                     None,
@@ -735,17 +900,8 @@ impl Run<'_> {
                             json!({"answer":said,"steps":0})
                         });
                     }
-                    // Do not promote an app launch to a verified edit or calculation.
-                    // This check cannot authorize further input.
-                    if count == 1 && launched_app {
-                        static FOLLOWUP: std::sync::LazyLock<regex::Regex> =
-                            std::sync::LazyLock::new(|| {
-                                regex::Regex::new(r"(?i)(?:\bthen\s+|\band\s+|[,;]\s*)(?:please\s+)?(?:put|enter|write|solve|calculate)\s+").unwrap()
-                            });
-                        ensure!(!FOLLOWUP.is_match(goal),
-                            "Task unfinished. Only the app launch was confirmed. No follow-up input was sent. Check the active window before asking for the remaining step.");
-                    }
-                    if count < required_actions(goal, submissions)
+                    let needed = required_actions_for(goal, submissions, launched_app);
+                    if count < needed
                         && turn < 12
                         && !history.last().is_some_and(|s| s.starts_with("Incomplete:"))
                     {
@@ -755,9 +911,19 @@ impl Run<'_> {
                         }
                         continue;
                     }
-                    ensure!(count >= required_actions(goal, submissions),
+                    // Do not promote an app launch to a verified edit or calculation.
+                    // This check cannot authorize further input.
+                    if count == 1 && launched_app {
+                        static FOLLOWUP: std::sync::LazyLock<regex::Regex> =
+                            std::sync::LazyLock::new(|| {
+                                regex::Regex::new(r"(?i)(?:\bthen\s+|\band\s+|\bto\s+|[,;]\s*)(?:please\s+)?(?:put|enter|write|solve|calculate|compute|fill)\s+").unwrap()
+                            });
+                        ensure!(!FOLLOWUP.is_match(goal),
+                            "Task unfinished. Only the app launch was confirmed. No follow-up input was sent. Check the active window before asking for the remaining step.");
+                    }
+                    ensure!(count >= needed,
                         "The execution model stopped before completing all requested steps. Check the current window. {said}");
-                    if !last_verified {
+                    if !last_verified || unresolved.is_some() {
                         self.log(
                             "unverified",
                             "Result unconfirmed",
@@ -878,7 +1044,8 @@ impl Run<'_> {
                                 .unwrap_or("Launch requested.")
                         );
                     }
-                    if mac && matches!(nav.destination, navigation::Destination::App(_)) {
+                    if (mac || win_os) && matches!(nav.destination, navigation::Destination::App(_))
+                    {
                         let view = self
                             .launched_view(pid, receipt.window, c.p.pixels || c.p.thumbnails)
                             .await?;
@@ -898,14 +1065,25 @@ impl Run<'_> {
                     waits = 0;
                     continue;
                 }
-                AgentMove::Scroll { direction, .. } => {
+                AgentMove::Scroll {
+                    direction, amount, ..
+                } => {
                     let dir = direction.to_lowercase();
                     ensure!(
                         matches!(dir.as_str(), "up" | "down"),
                         "Unknown scroll direction"
                     );
+                    let units = match amount.as_deref().map(str::to_ascii_lowercase).as_deref() {
+                        Some("small" | "notch" | "slightly") => Some(2),
+                        Some("large" | "page" | "further" | "more") => Some(12),
+                        Some("normal") | None => Some(6),
+                        Some(_) => Some(6),
+                    };
                     (
-                        Step::new(format!("Scroll {dir}")),
+                        Step {
+                            scroll_lines: units,
+                            ..Step::new(format!("Scroll {dir}"))
+                        },
                         None,
                         Some(window_pick(&format!("scroll_{dir}"))),
                     )
@@ -1032,7 +1210,7 @@ impl Run<'_> {
                 );
                 let (dev, window) = (engine.device.clone(), f.window.clone());
                 let ids = tokio::task::spawn_blocking(move || {
-                    post_tabs::tab_snapshot(dev.as_ref(), &window)
+                    post_tabs::tab_ids_ordered(dev.as_ref(), &window)
                 })
                 .await?;
                 Some(ids.ok().filter(|s| s.len() > 1).context(TAB_NO_INPUT)?)
@@ -1049,12 +1227,30 @@ impl Run<'_> {
                 &action.target.label,
                 &action.target.role,
             ));
-            // Tab only moves focus. Any other repeat needs the user to have
-            // asked for it, and a risky control is never pressed twice.
+            let types = matches!(action.gesture, Gesture::Type { .. });
+            // Return after typing in a search box only runs the search.
+            let commits =
+                guard::commits(&action) && !(looked_up && matches!(action.gesture, Gesture::Enter));
+            let here = (f.window.pid, f.window.id);
+            // After a committing input whose outcome is unconfirmed, only scrolling is safe here.
+            ensure!(
+                unresolved != Some(here) || matches!(action.gesture, Gesture::Scroll { .. }),
+                "I sent that once but couldn’t confirm it went through, so I stopped before sending anything else. Check the window."
+            );
+            // Tab only moves focus. Calculator keypad digits and operators can
+            // legitimately repeat within one expression (for example "1+1").
+            // Any other repeat needs the user to have asked for it, and a risky
+            // control is never pressed twice.
+            let calculator_key = matches!(action.gesture, Gesture::Click)
+                && !action.target.editable
+                && !action.target.protected
+                && !guard::danger(&action.target.label)
+                && navigation::same_app("Calculator", &f.window.app);
             let allowed = match &action.gesture {
                 Gesture::Scroll { .. } => usize::MAX,
                 Gesture::Shortcut { key } if key == "tab" => 12,
                 _ if guard::danger(&action.target.label) => 1,
+                _ if calculator_key => 12,
                 _ => repeats,
             };
             let sent = actions.entry(key.clone()).or_default();
@@ -1117,7 +1313,7 @@ impl Run<'_> {
                         if !lock.live(ticket) {
                             return None;
                         }
-                        post_tabs::tab_snapshot(dev.as_ref(), &window).ok()
+                        post_tabs::tab_ids_ordered(dev.as_ref(), &window).ok()
                     })
                 })
                 .await?;
@@ -1151,6 +1347,11 @@ impl Run<'_> {
                 submissions += 1;
             }
             last_verified = verified_change;
+            looked_up = types && guard::looks_up(&action.target);
+            // Landing on another page is also an answer.
+            if commits && !verified_change && guard::same_page(&f, &after_frame) {
+                unresolved = Some(here);
+            }
             let next_window = (after_frame.window.pid, after_frame.window.id);
             let unchanged = after_frame.content_identity() == f.content_identity();
             if !(c.p.pixels || c.p.thumbnails) {
@@ -1409,8 +1610,11 @@ impl Run<'_> {
                     && !guard::private_frame(latest)
                 {
                     // Scrolling and going back aim at the window, not at a
-                    // control, so a ticking page does not matter.
-                    latest.window.id == f.window.id && latest.window.pid == f.window.pid
+                    // control, so a ticking page does not matter, provided the
+                    // window stayed in place across displays.
+                    latest.window.id == f.window.id
+                        && latest.window.pid == f.window.pid
+                        && latest.window.bounds == f.window.bounds
                 } else {
                     latest.identity() == f.identity() && (!visual || f.matches_visual(latest))
                 };
@@ -1439,7 +1643,7 @@ impl Run<'_> {
             // Reject a changed tab strip while the approval card was open.
             if let Some(expected) = tabs {
                 ensure!(
-                    post_tabs::tab_snapshot(dev.as_ref(), &latest.window)
+                    post_tabs::tab_ids_ordered(dev.as_ref(), &latest.window)
                         .is_ok_and(|ids| ids == expected),
                     "{TAB_NO_INPUT}"
                 );
@@ -1544,7 +1748,7 @@ impl Run<'_> {
             Some(pick),
             Some(action.target.rect),
         )?;
-        if let Some(after) = seen.filter(|_| may_change_nothing(&action.gesture)) {
+        if let Some(after) = seen.filter(|_| may_defer_visible_change(before, action)) {
             return Ok((false, after));
         }
         bail!("Input sent once. I couldn’t confirm a change and won’t repeat it.")

@@ -77,6 +77,7 @@ export const providerForm = () => `<div class="group planner-settings">
     <button type="button" data-action="probe" class="soft" title="Test connection" aria-label="Test connection">${icon('pulse')} Test</button>
   </div>
   <div class="planner-info"><p class="hint" id="planner-hint"></p><button class="quiet" type="button" data-panel="keys" data-jump id="planner-key">API keys ${icon('arrow-right')}</button></div>
+  <p class="hint" id="model-capability-hint" hidden></p>
   <div class="test-report" id="probe-result" role="status" hidden></div>
   <div id="compatible-edits" class="planner-info" hidden>
     <p class="hint">Local tests skip unsaved Compatible API edits. Saving checks both addresses.</p>
@@ -190,7 +191,28 @@ export function providerPanel({ current, send, notify, values, changed, probe, p
         : chosen === 'compatible'
           ? 'Custom endpoint'
           : 'API billing'
-    $('#planner-key').hidden = !['gemini', 'carbon', 'openai', 'anthropic', 'mistral', 'local'].includes(chosen)
+    $('#planner-key').hidden = !['gemini', 'carbon', 'openai', 'anthropic', 'mistral', 'local', 'compatible'].includes(chosen)
+    const keyName = { gemini: 'google', carbon: 'google', openai: 'openai', anthropic: 'anthropic', mistral: 'mistral', local: 'local', compatible: 'compatible' }[chosen]
+    if (keyName && !$('#planner-key').hidden) {
+      const hasKey = keyName === 'compatible' ? !!(keys.compatible || current()?.router_key) : !!keys[keyName]
+      $('#planner-key').innerHTML =
+        (keyName === 'local'
+          ? hasKey ? 'Local key · Saved ' : 'Local key (optional) '
+          : hasKey ? 'API key · Available ' : 'Add API key ') + icon('arrow-right')
+    }
+    const capHint = $('#model-capability-hint')
+    if (chosen === 'local') {
+      capHint.hidden = false
+      capHint.textContent =
+        'Click List models to select an installed model. Desktop planning works best with 7B+ instruction models; tiny models like qwen3:0.6b can test chat but struggle with multi-step clicks.'
+    } else if (chosen === 'compatible') {
+      capHint.hidden = false
+      capHint.textContent =
+        'Choose a model that supports structured JSON replies (and image inputs if Include window images is enabled).'
+    } else {
+      capHint.hidden = true
+      capHint.textContent = ''
+    }
     const fast = chosen === 'codex' && $('#codex_preset').value !== 'standard'
     $('#codex_model').closest('label').hidden = fast
     $('#speed-hint').hidden = !fast
@@ -351,6 +373,9 @@ export function providerPanel({ current, send, notify, values, changed, probe, p
       $('#' + target + '_url').value = url
       $('#' + target + '_protocol').value = protocol
       changed()
+      if (preset === 'ollama' || preset === 'studio') {
+        writeStatus('Preset applied. Click List models to choose an installed model, then Test and Save.')
+      }
     }
   }
   function input(el) {
