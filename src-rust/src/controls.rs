@@ -165,6 +165,37 @@ pub fn direct_shortcut(input: &str) -> Option<DirectShortcut> {
             label: "Opened a new tab",
             browser_only: true,
         }),
+        "next tab"
+        | "go to next tab"
+        | "go to the next tab"
+        | "switch to next tab"
+        | "switch to the next tab" => Some(DirectShortcut::Key {
+            key: "next_tab",
+            label: "Switched to the next tab",
+            browser_only: true,
+        }),
+        "previous tab"
+        | "prev tab"
+        | "go to previous tab"
+        | "go to the previous tab"
+        | "switch to previous tab"
+        | "switch to the previous tab" => Some(DirectShortcut::Key {
+            key: "previous_tab",
+            label: "Switched to the previous tab",
+            browser_only: true,
+        }),
+        "move tab left" | "move this tab left" | "move the tab left" => Some(DirectShortcut::Key {
+            key: "move_tab_left",
+            label: "Moved the tab left",
+            browser_only: true,
+        }),
+        "move tab right" | "move this tab right" | "move the tab right" => {
+            Some(DirectShortcut::Key {
+                key: "move_tab_right",
+                label: "Moved the tab right",
+                browser_only: true,
+            })
+        }
         "press escape" | "hit escape" => Some(DirectShortcut::Key {
             key: "escape",
             label: "Pressed Escape",

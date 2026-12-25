@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 #[derive(Default)]
 pub(super) struct ActionChecks {
     joined: bool,
-    tabs: Option<std::collections::BTreeSet<u64>>,
+    tabs: Option<Vec<u64>>,
 }
 
 pub(super) fn window_pick(choice: &str) -> Pick {
@@ -1032,7 +1032,7 @@ impl Run<'_> {
                 );
                 let (dev, window) = (engine.device.clone(), f.window.clone());
                 let ids = tokio::task::spawn_blocking(move || {
-                    post_tabs::tab_snapshot(dev.as_ref(), &window)
+                    post_tabs::tab_ids_ordered(dev.as_ref(), &window)
                 })
                 .await?;
                 Some(ids.ok().filter(|s| s.len() > 1).context(TAB_NO_INPUT)?)
@@ -1117,7 +1117,7 @@ impl Run<'_> {
                         if !lock.live(ticket) {
                             return None;
                         }
-                        post_tabs::tab_snapshot(dev.as_ref(), &window).ok()
+                        post_tabs::tab_ids_ordered(dev.as_ref(), &window).ok()
                     })
                 })
                 .await?;
@@ -1409,8 +1409,11 @@ impl Run<'_> {
                     && !guard::private_frame(latest)
                 {
                     // Scrolling and going back aim at the window, not at a
-                    // control, so a ticking page does not matter.
-                    latest.window.id == f.window.id && latest.window.pid == f.window.pid
+                    // control, so a ticking page does not matter, provided the
+                    // window stayed in place across displays.
+                    latest.window.id == f.window.id
+                        && latest.window.pid == f.window.pid
+                        && latest.window.bounds == f.window.bounds
                 } else {
                     latest.identity() == f.identity() && (!visual || f.matches_visual(latest))
                 };
@@ -1439,7 +1442,7 @@ impl Run<'_> {
             // Reject a changed tab strip while the approval card was open.
             if let Some(expected) = tabs {
                 ensure!(
-                    post_tabs::tab_snapshot(dev.as_ref(), &latest.window)
+                    post_tabs::tab_ids_ordered(dev.as_ref(), &latest.window)
                         .is_ok_and(|ids| ids == expected),
                     "{TAB_NO_INPUT}"
                 );

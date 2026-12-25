@@ -1714,6 +1714,7 @@ mod tests {
                         primary: true,
                         widget: self.widget_on_browser.load(Ordering::Relaxed),
                         windows: vec![],
+                        ..Default::default()
                     },
                     Display {
                         id: 9,
@@ -1725,6 +1726,7 @@ mod tests {
                             pid: 70,
                             ..Default::default()
                         }],
+                        ..Default::default()
                     },
                 ])
             }

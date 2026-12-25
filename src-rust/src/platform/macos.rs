@@ -21,6 +21,12 @@ extern "C" {
     ) -> *mut c_char;
     fn rd_finish_chrome_close(button: *mut std::ffi::c_void, pid: i32, press: bool) -> bool;
     fn rd_browser_tab_strip(pid: i32, wid: u32) -> *mut c_char;
+    fn rd_browser_tab_strip_info(pid: i32, wid: u32) -> *mut c_char;
+    fn rd_activate_window(pid: i32, wid: u32) -> bool;
+    fn rd_select_browser_tab(pid: i32, wid: u32, tab: u64) -> bool;
+    fn rd_close_browser_tab_button(pid: i32, wid: u32, tab: u64) -> i32;
+    fn rd_move_browser_tab(pid: i32, wid: u32, tab: u64, to_index: u32) -> bool;
+    fn rd_detach_browser_tab(pid: i32, wid: u32, tab: u64) -> bool;
     fn rd_restore_browser_source(pid: i32, wid: u32, document: *const c_char) -> bool;
     fn rd_open_browser_tab(pid: i32, wid: u32, url: *const c_char) -> bool;
     fn rd_select_browser_tab_for_close(pid: i32, wid: u32, tab: u64) -> bool;
@@ -59,6 +65,7 @@ extern "C" {
     ) -> *mut c_char;
     fn rd_mouse(kind: i32, x: f64, y: f64, count: i32) -> bool;
     fn rd_key(code: i32, command: bool, value: *const u16, length: i32) -> bool;
+    fn rd_key_mods(code: i32, mods: u32, value: *const u16, length: i32) -> bool;
     fn rd_open_url(url: *const c_char, app: *const c_char, background: bool) -> bool;
     fn rd_open_app(app: *const c_char) -> bool;
     fn rd_hide_app(app: *const c_char) -> bool;
@@ -841,6 +848,75 @@ impl DesktopDriver for Native {
         );
         Ok(())
     }
+    fn activate_window(&self, win: &WindowInfo) -> Result<bool> {
+        Ok(unsafe { rd_activate_window(win.pid as i32, win.id as u32) })
+    }
+    fn browser_tab_strip(&self, window: &WindowInfo) -> Result<Option<TabStrip>> {
+        let strip: Option<TabStrip> =
+            decode(unsafe { rd_browser_tab_strip_info(window.pid as i32, window.id as u32) });
+        let Some(strip) = strip else {
+            bail!("Hover couldn’t read the browser’s tab strip. Bring the browser window to the front and try again.");
+        };
+        Ok(Some(strip))
+    }
+    fn select_browser_tab(
+        &self,
+        window: &WindowInfo,
+        tab: u64,
+        lock: &Interlock,
+        ticket: u64,
+    ) -> Result<()> {
+        ensure!(lock.live(ticket), "Stopped before switching tabs");
+        ensure!(
+            unsafe { rd_select_browser_tab(window.pid as i32, window.id as u32, tab) },
+            "Could not select the target tab in the browser window"
+        );
+        Ok(())
+    }
+    fn move_browser_tab(
+        &self,
+        window: &WindowInfo,
+        tab: u64,
+        to_index: usize,
+        lock: &Interlock,
+        ticket: u64,
+    ) -> Result<()> {
+        ensure!(lock.live(ticket), "Stopped before moving the tab");
+        let idx = u32::try_from(to_index).context("Invalid tab position")?;
+        ensure!(
+            unsafe { rd_move_browser_tab(window.pid as i32, window.id as u32, tab, idx) },
+            "Could not move the tab in the browser window"
+        );
+        Ok(())
+    }
+    fn detach_browser_tab(
+        &self,
+        window: &WindowInfo,
+        tab: u64,
+        lock: &Interlock,
+        ticket: u64,
+    ) -> Result<()> {
+        ensure!(lock.live(ticket), "Stopped before detaching the tab");
+        ensure!(
+            unsafe { rd_detach_browser_tab(window.pid as i32, window.id as u32, tab) },
+            "Could not move the tab to a new browser window"
+        );
+        Ok(())
+    }
+    fn close_identified_browser_tab(
+        &self,
+        window: &WindowInfo,
+        tab: u64,
+        lock: &Interlock,
+        ticket: u64,
+    ) -> Result<()> {
+        ensure!(lock.live(ticket), "Stopped before closing the tab");
+        match unsafe { rd_close_browser_tab_button(window.pid as i32, window.id as u32, tab) } {
+            1 => Ok(()),
+            0 => self.close_browser_tab(window, tab, lock, ticket),
+            _ => bail!("Could not close the identified tab in the browser window"),
+        }
+    }
     fn open_url(&self, url: &str) -> Result<()> {
         let parsed = reqwest::Url::parse(url).context("Invalid URL")?;
         ensure!(
@@ -1313,31 +1389,40 @@ impl DesktopDriver for Native {
             }
             Gesture::Enter => key(36, false, &[])?,
             Gesture::Shortcut { key: k } => {
-                let (code, cmd) = match k.as_str() {
-                    "find" => (3, true),
-                    "select_all" => (0, true),
-                    "copy" => (8, true),
-                    "paste" => (9, true),
-                    "undo" => (6, true),
-                    "save" => (1, true),
-                    "address_bar" => (37, true),
-                    "new_tab" => (17, true),
-                    "close_tab" => (13, true),
-                    "reload" => (15, true),
-                    "back" => (33, true),
-                    "forward" => (30, true),
-                    "tab" => (48, false),
-                    "escape" => (53, false),
-                    "enter" => (36, false),
-                    "backspace" => (51, false),
-                    "space" => (49, false),
-                    "up" => (126, false),
-                    "down" => (125, false),
-                    "left" => (123, false),
-                    "right" => (124, false),
+                // mods bitmask: 1=Command, 2=Control, 4=Option, 8=Shift.
+                let (code, mods): (i32, u32) = match k.as_str() {
+                    "find" => (3, 1),
+                    "select_all" => (0, 1),
+                    "copy" => (8, 1),
+                    "paste" => (9, 1),
+                    "undo" => (6, 1),
+                    "save" => (1, 1),
+                    "address_bar" => (37, 1),
+                    "new_tab" => (17, 1),
+                    "close_tab" => (13, 1),
+                    "next_tab" => (48, 2),            // Control+Tab
+                    "previous_tab" => (48, 2 | 8),    // Control+Shift+Tab
+                    "move_tab_left" => (116, 2 | 8),  // Control+Shift+PageUp
+                    "move_tab_right" => (121, 2 | 8), // Control+Shift+PageDown
+                    "reload" => (15, 1),
+                    "back" => (33, 1),
+                    "forward" => (30, 1),
+                    "tab" => (48, 0),
+                    "escape" => (53, 0),
+                    "enter" => (36, 0),
+                    "backspace" => (51, 0),
+                    "space" => (49, 0),
+                    "up" => (126, 0),
+                    "down" => (125, 0),
+                    "left" => (123, 0),
+                    "right" => (124, 0),
                     _ => bail!("Unknown shortcut"),
                 };
-                key(code, cmd, &[])?;
+                check()?;
+                ensure!(
+                    unsafe { rd_key_mods(code, mods, std::ptr::null(), 0) },
+                    "Key event failed"
+                );
             }
             Gesture::Type { text, submit } => {
                 unsafe { rd_mark_focus(win.pid as i32) };
