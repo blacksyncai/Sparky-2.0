@@ -4363,6 +4363,9 @@ nav button:hover:not(.active) {background:color-mix(in oklab, color-mix(in oklab
 .width-setting input:focus-visible {outline:2px solid color-mix(in oklab, var(--theme-accent) 75%, color-mix(in oklab, var(--theme-foreground) 63%, var(--theme-background)));outline-offset:6px}
 .width-setting output {font:11px var(--mono);color:color-mix(in oklab, var(--theme-accent) 34%, color-mix(in oklab, var(--theme-foreground) 68%, var(--theme-background)))}
 .width-setting button {padding:5px 8px;font-size:12px;color:color-mix(in oklab, var(--theme-accent) 82%, var(--theme-foreground));border-radius:8px}
+#widget-silent {flex:none;white-space:nowrap}
+#widget-silent[hidden] {display:none}
+@media (max-width:400px) {#widget-silent span {display:none}}
 .width-setting button:hover {background:color-mix(in oklab, color-mix(in oklab, var(--theme-accent) 37%, var(--theme-foreground)) 6.3%, transparent)}
 .instrument.resting > :not(.rest-entry,.rest-fold,.rest-mic,.screen-reader),
 .instrument.pebble > :not(.composer,.screen-reader),.instrument.pebble .composer > :not(.cursor-button) {display:none!important}

@@ -4,6 +4,16 @@ All notable changes to Hover are documented here.
 
 ## [Unreleased]
 
+### Speed
+- The execution model can return the later actions it is already sure of with its first reply. In a fixture window, two clicks and a finish take one execution-model call instead of one per step. Each later action is found again on a fresh screen and still passes Decision 2, the safety gate and any review. A risky control, a changed window title, a missing or repeated label, or a request for information sends the task back to the model. Without Decision 2, the model still looks before every action.
+- Changes on screen are confirmed sooner, still from two matching reads. Copying, selecting, saving, Tab and scrolling wait at most 0.85 seconds, down from 2.1, when nothing visible changes.
+- One quick failure from Decision 2 (a dropped connection or a server error within 0.6 seconds) is asked once more before the step falls back.
+- "Open up a new tab", "Open YouTube in a new tab", "Open a new tab and go to ...", "Take me to ..." and "Keep scrolling" run without a model.
+- `npm start` runs an optimized build from source. `npm run dev` is unchanged.
+
+### Voice
+- **Silent replies**: speak a request and Sparky does it without talking back. Switch it in the floating bar's options or **Connections > Voice**, also during a call. Replies stay on screen as text. Connected time is billed as usual.
+
 ### Models
 - Mistral is a provider in **Connections > Execution**, with its own key (`MISTRAL_API_KEY` or the system credential store) and model list.
 

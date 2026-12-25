@@ -56,11 +56,24 @@ export class Conversation {
     this.update = update
     this.epoch = 0
     this.level = 0
+    this.silent = false
+  }
+  // Listen and act without talking back. Nothing about the microphone changes.
+  setSilent(silent) {
+    if (this.silent === silent) return
+    this.silent = silent
+    this.duplex?.setSilent(silent)
+    this.fish?.setOutputVolume(silent ? 0 : 1)
+    if (!silent || !this.player) return
+    this.cancelWorkflowReceipt()
+    this.player.stop()
+    if (this.ready && !this.muted) this.update('Listening')
   }
   async start(prefs, nativeMic = false, muted = prefs.start_muted === true) {
     if (this.open || prefs.voice === 'text') return
     this.open = true
     this.service = prefs.voice
+    this.silent = prefs.voice_silent === true
     this.muted = muted
     const epoch = ++this.epoch
     let mutedStatus = 'Muted'
@@ -167,6 +180,7 @@ export class Conversation {
           return
         }
         this.fish = session
+        if (this.silent) session.setOutputVolume(0)
         await wait(WARM_MS - (performance.now() - warmAt))
         if (epoch !== this.epoch) return
         this.update('Starting microphone')
@@ -205,6 +219,7 @@ export class Conversation {
             send: this.send,
             id,
             socket: this.duplexSocket,
+            silent: this.silent,
             receive: (event) => {
               if (epoch === this.epoch) this.receive(event)
             },
@@ -333,7 +348,7 @@ export class Conversation {
       sources.set(track, source)
       if (meter) source.connect(meter.node)
       // Web Audio sums the actual playback on this local echo reference.
-      if (reference) source.connect(reference, 0, 1)
+      if (reference && !this.silent) source.connect(reference, 0, 1)
     }
     room.on('trackSubscribed', attach)
     room.on('trackUnsubscribed', detach)
@@ -449,7 +464,7 @@ export class Conversation {
         break
       case 'audio':
         this.replying = true
-        if (this.dropReply) break
+        if (this.dropReply || this.silent) break
         // The result of a later step waits for the current spoken result.
         if (this.workflowReceipt && e.follow) this.workflowReceipt.next.push(e.data)
         else if (this.player && !this.workflowReceipt && !this.holdingInput()) {
@@ -502,7 +517,7 @@ export class Conversation {
   playWorkflowReceipt({ data, follow }) {
     if (this.workflowReceipt && follow && data) this.workflowReceipt.next.push(data)
     if (this.workflowReceipt || this.holdingInput()) return
-    if (!data || !this.player) {
+    if (!data || !this.player || this.silent) {
       if (!this.muted) this.update('Listening')
       return
     }

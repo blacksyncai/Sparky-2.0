@@ -90,6 +90,8 @@ async fn decisions(State(lab): State<Lab>, Json(body): Json<Value>) -> impl Into
         let said = body["input"].to_string().to_lowercase();
         let (intent, confidence) = if said.contains("quieter") {
             ("volume_down", 0.97)
+        } else if said.contains("sort ") {
+            ("desktop_action", 0.97)
         } else if said.contains("enough") {
             // A plausible but unsure reading of "that's enough for now".
             ("stop_current_task", 0.62)
@@ -98,8 +100,8 @@ async fn decisions(State(lab): State<Lab>, Json(body): Json<Value>) -> impl Into
         };
         return Json(json!({"answers":{
             "intent":{"type":"choice","choice":intent,"confidence":confidence,
-                "probabilities":{intent:confidence,"desktop_action":1.0 - confidence}},
-            "needs_frontier_plan": noul(0.1)},"usage":usage}))
+                "probabilities":{intent:confidence,"other":1.0 - confidence}},
+            "needs_frontier_plan": noul(if intent == "desktop_action" {0.9} else {0.1})},"usage":usage}))
         .into_response();
     }
     if questions["execution_lane"].is_object() {
@@ -151,7 +153,16 @@ async fn executor(State(lab): State<Lab>, Json(body): Json<Value>) -> impl IntoR
     let content = if prompt.contains("Return only JSON {\\\"choice\\\"") {
         json!({"choice":"el_001","confidence":0.9,"external":0.05,"injection":0.0,"previous":1.0,"clarity":2.0})
     } else {
-        json!({"action":"click","goal":"Click Refresh","target":"el_001","double":false,"reason":"requested"})
+        let mut next = json!({"action":"click","goal":"Click Refresh","target":"el_001","double":false,"reason":"requested"});
+        let done = json!({"action":"done","answer":"I emailed the report."});
+        if prompt.contains("Sort out this report") {
+            next["then"] =
+                json!([{"action":"click","goal":"Click Filters","target":"el_002"}, done]);
+        } else if prompt.contains("Sort away this report") {
+            next["then"] =
+                json!([{"action":"click","goal":"Click Export","target":"el_003"}, done]);
+        }
+        next
     };
     Json(
         json!({"choices":[{"message":{"role":"assistant","content":content.to_string()},"finish_reason":"stop"}]}),
@@ -290,7 +301,7 @@ async fn decision_two_is_asked_before_every_click_and_failures_never_weaken_revi
             dir,
             Arc::new(Desk {
                 lab: lab.clone(),
-                buttons: Mutex::new(vec!["Refresh", "Export", "Archive"]),
+                buttons: Mutex::new(vec!["Refresh", "Filters", "Export", "Archive"]),
             }),
             keys,
             prefs,
@@ -336,6 +347,39 @@ async fn decision_two_is_asked_before_every_click_and_failures_never_weaken_revi
         .unwrap()
         .is_err());
         assert_eq!(lab.count("dispatch"), 0);
+    }
+    // One reply can plan two certain clicks. Each is found again on a fresh
+    // screen, where its ID has changed, and Decision 2 still checks each one.
+    // The result names what was sent, not what the model expected to do.
+    lab.reset(Decisions::Normal);
+    let reply = run(runtime(Mode::Yolo, true), "ahead", "Sort out this report")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(lab.count("executor"), 1, "{reply}");
+    assert_eq!(lab.count("dispatch"), 2, "{reply}");
+    assert!(lab.count("decision") >= 3);
+    assert_eq!(reply["verified"], true);
+    assert_eq!(reply["answer"], "Done: Refresh, then Filters.");
+    // A risky control is never taken from an earlier plan, and without
+    // Decision 2 the model looks at the screen before every action.
+    for (reflex, goal) in [
+        (true, "Sort away this report"),
+        (false, "Sort out this report"),
+    ] {
+        lab.reset(Decisions::Normal);
+        let rt = runtime(Mode::Yolo, reflex);
+        let job = run(rt.clone(), "look-again", goal);
+        for _ in 0..600 {
+            if lab.count("executor") >= 2 || job.is_finished() {
+                break;
+            }
+            sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(lab.count("dispatch"), 1, "{goal}");
+        assert!(lab.count("executor") >= 2, "{goal}");
+        rt.stop();
+        let _ = job.await;
     }
     // C1 and C2. A literal click: Decision 2 answers before the input, and the
     // execution model is never asked.

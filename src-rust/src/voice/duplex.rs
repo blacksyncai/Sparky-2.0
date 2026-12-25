@@ -1,7 +1,7 @@
 //! Server-side signaling. An interaction is scoped to a single local voice
 //! session. Neither transport shares credentials or the interaction id.
 mod socket;
-use super::{instructions, Voice};
+use super::{hush, instructions, Voice};
 use crate::{engine::Runtime, settings::request, tools};
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
@@ -83,8 +83,10 @@ async fn post(rt: &Runtime, url: &str, body: Value) -> Result<Value> {
     .await
 }
 impl Interaction {
-    pub(super) async fn create(rt: &Runtime, voice: &str) -> Result<Self> {
-        let info = post(rt, ENDPOINT, configuration(voice)).await?;
+    pub(super) async fn create(rt: &Runtime, voice: &str, silent: bool) -> Result<Self> {
+        let mut config = configuration(voice);
+        hush(&mut config["system_instruction"], silent);
+        let info = post(rt, ENDPOINT, config).await?;
         let id = info["id"]
             .as_str()
             .filter(|s| id_allowed(s))

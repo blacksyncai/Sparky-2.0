@@ -78,7 +78,7 @@ Run this in Terminal or PowerShell. Allow 5 to 10 minutes and about 4 GB of disk
 git clone https://github.com/promptadvisers/hover.git
 cd hover
 npm ci --ignore-scripts --no-audit --no-fund
-npm run dev
+npm start          # optimized; the first build takes several minutes. npm run dev builds faster and runs slower
 ```
 
 ### 2. Pick one connection

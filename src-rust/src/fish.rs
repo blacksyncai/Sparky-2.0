@@ -444,10 +444,15 @@ impl Fish<'_> {
         Ok(id.into())
     }
     pub async fn session(&self, id: &str) -> Result<Value> {
-        self.session_with_voice(id, "").await
+        self.session_with_voice(id, "", false).await
     }
 
-    pub(crate) async fn session_with_voice(&self, id: &str, voice: &str) -> Result<Value> {
+    pub(crate) async fn session_with_voice(
+        &self,
+        id: &str,
+        voice: &str,
+        silent: bool,
+    ) -> Result<Value> {
         ensure!(valid_id(id), "Set up a private agent in Connections");
         let key = self.keys.need("fish")?;
         if !is_verified_agent_cached(id, key) {
@@ -458,6 +463,7 @@ impl Fish<'_> {
             cache_verified_agent(id, key);
         }
         let mut overrides = json!({"system_prompt":crate::voice::instructions(false)});
+        crate::voice::hush(&mut overrides["system_prompt"], silent);
         if voice_model_id(voice) {
             overrides["voice_id"] = json!(voice.to_ascii_lowercase());
         }

@@ -3,7 +3,7 @@ use crate::{
     navigation::{self, Navigation},
     providers::AgentMove,
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 #[derive(Default)]
 pub(super) struct ActionChecks {
@@ -502,6 +502,100 @@ fn may_defer_visible_change(before: &Frame, action: &Action) -> bool {
     )
 }
 
+/// Later actions from one planner reply, waiting for their turn. Each keeps
+/// the control it named so it can be found again on a fresh view.
+struct FollowOns {
+    window: WindowInfo,
+    moves: VecDeque<(AgentMove, Option<Target>)>,
+}
+impl FollowOns {
+    fn new(view: &Frame, moves: Vec<AgentMove>) -> Self {
+        let moves = moves
+            .into_iter()
+            .map_while(|mv| {
+                let control = match &mv {
+                    AgentMove::Click { target, .. } | AgentMove::Type { target, .. } => {
+                        Some(view.find(target.as_deref()?)?.clone())
+                    }
+                    AgentMove::Scroll { .. } | AgentMove::Done { .. } => None,
+                    AgentMove::Hotkey { key, .. } if follow_on_key(key) => None,
+                    _ => return None,
+                };
+                Some((mv, control))
+            })
+            .collect();
+        Self {
+            window: view.window.clone(),
+            moves,
+        }
+    }
+    /// The next action if this view still supports it. Anything unexpected
+    /// drops the rest, and the planner looks at the screen instead.
+    fn take(&mut self, view: &Frame) -> Option<AgentMove> {
+        let next = self.fits(view);
+        if next.is_none() {
+            self.moves.clear();
+        }
+        next
+    }
+    fn fits(&mut self, view: &Frame) -> Option<AgentMove> {
+        let (mut mv, control) = self.moves.pop_front()?;
+        if view.window.pid != self.window.pid
+            || view.window.id != self.window.id
+            || view.window.title != self.window.title
+            || view.source.contains("(partial)")
+        {
+            return None;
+        }
+        if let Some(control) = control {
+            let mut same = view.targets.iter().filter(|t| {
+                t.label == control.label && t.role == control.role && t.context == control.context
+            });
+            let found = same.next().filter(|_| same.next().is_none())?;
+            // A risky control is always chosen from the screen as it is now.
+            if guard::danger(&found.label) || found.protected {
+                return None;
+            }
+            match &mut mv {
+                AgentMove::Click { target, .. }
+                | AgentMove::Type {
+                    target,
+                    submit: false,
+                    ..
+                } => *target = Some(found.id.clone()),
+                _ => return None,
+            }
+        }
+        Some(mv)
+    }
+}
+/// Keys that only move around or select. Enter, Space, deletion, paste and
+/// closing a tab wait for a look at the screen.
+fn follow_on_key(key: &str) -> bool {
+    matches!(
+        key,
+        "find"
+            | "select_all"
+            | "copy"
+            | "address_bar"
+            | "next_tab"
+            | "previous_tab"
+            | "tab"
+            | "up"
+            | "down"
+            | "left"
+            | "right"
+    )
+}
+/// Whether the request wants something read back. Then only the planner,
+/// looking at the final screen, can finish it.
+fn wants_answer(goal: &str) -> bool {
+    static ASKS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)\?|\b(?:tell|what|which|who|when|where|why|how|whether|if|until|read|check|find|look|see|show|summar\w+|compare|(?:and|then) report|report (?:back|on|what|how)|list|explain|describe|verify|confirm|make sure|answer|result|calculate|compute|solve)\b").unwrap()
+    });
+    ASKS.is_match(goal)
+}
+
 const MOVED: &str = "The target moved or the screen changed. I discarded the action.";
 
 fn targets_window(gesture: &Gesture) -> bool {
@@ -647,6 +741,11 @@ impl Run<'_> {
             }
         }
         let mut cached_after = initial_view;
+        // What has been sent, in words, and whether the last input lets a
+        // planned follow-on go ahead without another look by the planner.
+        let mut sent_labels = Vec::<String>::new();
+        let mut follow_ons: Option<FollowOns> = None;
+        let mut settled = false;
         for turn in 1..=12 {
             self.ready().await?;
             self.step = count + 1;
@@ -759,6 +858,27 @@ impl Run<'_> {
                     })
                     .and_then(|f| textedit_literal(goal, f))
             };
+            let queued = follow_ons
+                .as_mut()
+                .filter(|_| settled)
+                .zip(clean.as_ref())
+                .and_then(|(plan, view)| plan.take(view))
+                .and_then(|mv| match mv {
+                    // Say only what was sent and seen to change. The model
+                    // wrote its answer before any of it happened.
+                    AgentMove::Done { .. } => (last_verified
+                        && unresolved.is_none()
+                        && !launched_app
+                        && !wants_answer(goal))
+                    .then(|| AgentMove::Done {
+                        answer: format!("Done: {}.", sent_labels.join(", then ")),
+                    }),
+                    mv => Some(mv),
+                });
+            settled = false;
+            if queued.is_none() {
+                follow_ons = None;
+            }
             let (mv, suggestion) = if turn == 1 && new_document.is_some() {
                 (
                     AgentMove::OpenApp {
@@ -789,6 +909,9 @@ impl Run<'_> {
                     },
                     None,
                 )
+            } else if let Some(mv) = queued {
+                crate::trace::skip("next step", "already planned");
+                (mv, None)
             } else {
                 let next = async {
                     let Some(view) = clean.as_ref() else {
@@ -801,7 +924,7 @@ impl Run<'_> {
                         providers::step_timeout(c.p),
                         engine
                             .brain
-                            .next_move(c, goal, &history, clean.as_ref(), &self.planning),
+                            .next_moves(c, goal, &history, clean.as_ref(), &self.planning),
                     )
                     .await
                     .context("The execution model took too long. No further input was sent.")?
@@ -831,13 +954,14 @@ impl Run<'_> {
                     .is_some_and(|view| literal_click(goal, count, view))
                     && c.decision_off().is_none();
                 let mut suggestion = None;
-                let mv = if literal {
+                let alone = |mv| (mv, Vec::new());
+                let (mv, later) = if literal {
                     suggestion = next.await?;
                     match suggestion
                         .as_ref()
                         .and_then(|p| click(p).or_else(|| loading(p)))
                     {
-                        Some(mv) => mv,
+                        Some(mv) => alone(mv),
                         None => planner.await?,
                     }
                 } else {
@@ -847,13 +971,18 @@ impl Run<'_> {
                         result=next=>{
                             suggestion=result?;
                             match suggestion.as_ref().and_then(|p| click(p).or_else(|| loading(p))) {
-                                Some(mv) => mv,
+                                Some(mv) => alone(mv),
                                 None => planner.await?,
                             }
                         }
                         result=&mut planner=>result?,
                     }
                 };
+                // Without Decision 2 nothing else reads each new screen, so
+                // the planner keeps looking before every action.
+                if !later.is_empty() && !close_tab && engine.brain.screens_each_step(c) {
+                    follow_ons = clean.as_ref().map(|view| FollowOns::new(view, later));
+                }
                 (mv, suggestion)
             };
             let plan_ms = elapsed(start);
@@ -1360,6 +1489,8 @@ impl Run<'_> {
             count += 1;
             waits = 0;
             expected = Some(next_window);
+            sent_labels.push(c.k.redactor.display(&action.label()));
+            settled = !commits && !unchanged && next_window == here;
             history.push(format!(
                 "Sent once: {}. {}",
                 c.k.redactor.display(&action.label()),
@@ -1668,7 +1799,20 @@ impl Run<'_> {
         let mut last = None;
         let mut seen = None;
         let label = c.k.redactor.display(&action.label());
-        for ms in [50, 140, 290, 510, 850, 1350, 2100] {
+        // Copying or scrolling at the end of a page shows nothing, so do not
+        // spend two seconds waiting for it. The window is read again before
+        // the next input either way.
+        let quiet = match &action.gesture {
+            Gesture::Scroll { .. } => true,
+            Gesture::Shortcut { key } => {
+                matches!(key.as_str(), "copy" | "select_all" | "save" | "tab")
+            }
+            _ => false,
+        };
+        for ms in [40, 90, 150, 230, 340, 510, 850, 1350, 2100] {
+            if quiet && ms > 850 {
+                break;
+            }
             tokio::time::sleep(Duration::from_millis(ms).saturating_sub(start.elapsed())).await;
             self.ready().await?;
             let frame = self.engine.observe(false).await?;
@@ -1776,6 +1920,82 @@ mod tests {
         ] {
             assert!(new_textedit(other).is_none());
         }
+    }
+
+    #[test]
+    fn a_planned_action_needs_the_same_window_and_one_matching_control() {
+        let control = |id: &str, label: &str| Target {
+            id: id.into(),
+            label: label.into(),
+            role: "button".into(),
+            ..Default::default()
+        };
+        let view = |targets: Vec<Target>| Frame {
+            window: WindowInfo {
+                id: 4,
+                pid: 40,
+                title: "Weekly".into(),
+                ..Default::default()
+            },
+            targets,
+            ..Default::default()
+        };
+        let click = |id: &str| AgentMove::Click {
+            goal: "Click it".into(),
+            target: Some(id.into()),
+            double: false,
+            reason: String::new(),
+        };
+        let key = |key: &str| AgentMove::Hotkey {
+            key: key.into(),
+            reason: String::new(),
+        };
+        let before = view(vec![control("el_1", "Next"), control("el_2", "Delete")]);
+        let plan = |moves| FollowOns::new(&before, moves);
+        // Found again under its new ID.
+        let mut ahead = plan(vec![click("el_1")]);
+        let next = ahead.take(&view(vec![control("el_7", "Next")]));
+        assert!(matches!(next, Some(AgentMove::Click { target: Some(id), .. }) if id == "el_7"));
+        // Gone, doubled, renamed window, cut-off view: look at the screen.
+        let mut other = view(vec![control("el_1", "Next")]);
+        other.window.title = "Checkout".into();
+        let mut partial = view(vec![control("el_1", "Next")]);
+        partial.source = "Accessibility (partial)".into();
+        for after in [
+            view(vec![]),
+            view(vec![control("el_1", "Next"), control("el_2", "Next")]),
+            other,
+            partial,
+        ] {
+            let mut ahead = plan(vec![click("el_1"), key("tab")]);
+            assert!(ahead.take(&after).is_none());
+            assert!(ahead.take(&before).is_none(), "the rest is dropped too");
+        }
+        assert!(plan(vec![click("el_2")]).take(&before).is_none());
+        // The list ends at anything that is not simple movement.
+        for risky in ["enter", "space", "backspace", "paste", "close_tab", "undo"] {
+            assert!(plan(vec![key(risky), key("tab")]).moves.is_empty());
+        }
+        assert_eq!(
+            plan(vec![key("tab"), click("el_9"), key("tab")])
+                .moves
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn a_request_for_information_is_finished_by_looking() {
+        for goal in [
+            "Click Refresh and tell me the total",
+            "Is it on?",
+            "Open Reports and summarize them",
+            "Click Refresh and report the total",
+        ] {
+            assert!(wants_answer(goal), "{goal}");
+        }
+        assert!(!wants_answer("Click Refresh then Export"));
+        assert!(!wants_answer("Sort out this report"));
     }
 
     #[test]

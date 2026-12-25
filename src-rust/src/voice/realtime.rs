@@ -152,8 +152,9 @@ fn configuration(voice: &str) -> Result<Value> {
     }
     Ok(json!({"type":"session.update","session":session}))
 }
-async fn handshake(keys: &Keys, voice: &str) -> Result<Socket> {
-    let config = configuration(voice)?;
+async fn handshake(keys: &Keys, voice: &str, silent: bool) -> Result<Socket> {
+    let mut config = configuration(voice)?;
+    hush(&mut config["session"]["instructions"], silent);
     let mut req = URL.into_client_request()?;
     let mut auth = tokio_tungstenite::tungstenite::http::HeaderValue::from_str(&format!(
         "Bearer {}",
@@ -936,9 +937,12 @@ impl Voice {
         let prefs = rt.preferences();
         let keys = rt.secrets();
         let mut voice = selected_voice(&prefs.fish_voice, &keys.voice).to_ascii_lowercase();
-        let ws = timeout(Duration::from_secs(14), handshake(&keys, &voice))
-            .await
-            .context("Fish Realtime setup timed out")??;
+        let ws = timeout(
+            Duration::from_secs(14),
+            handshake(&keys, &voice, prefs.voice_silent),
+        )
+        .await
+        .context("Fish Realtime setup timed out")??;
         let (mut writer, mut reader) = ws.split();
         let (tx, mut rx) = mpsc::channel::<Value>(64);
         let (audio_tx, mut audio_rx) = mpsc::channel::<Value>(128);

@@ -72,6 +72,14 @@ name = "reflexdesk"
 path = "src/main.rs"
 required-features = ["desktop"]
 
+# Runs at close to release speed without the long final link. `npm start` uses it.
+[profile.quick]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true
+panic = "unwind"
+
 [profile.release]
 strip = true
 opt-level = 3

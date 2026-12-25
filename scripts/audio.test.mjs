@@ -1194,3 +1194,31 @@ test('A network that blocks WebRTC gets one new Duplex call over the socket', as
   assert.equal(peers, 1)
   await voice.end()
 })
+
+test('Silent replies play nothing, keep the text and leave the microphone alone', () => {
+  const said = []
+  const modes = []
+  const call = new Conversation(async () => {}, (mode, text) => {
+    if (mode) modes.push(mode)
+    if (text) said.push(text.text)
+  })
+  const played = []
+  const player = { push: (data) => played.push(data), stop: () => played.push('stop'), active: () => false, afterPlayback: (done) => done() }
+  Object.assign(call, { open: true, ready: true, muted: false, id: 'one', service: 'gemini', player })
+  call.setSilent(true)
+  assert.deepEqual(played.splice(0), ['stop'])
+  call.receive({ type: 'audio', data: 'AAAA' })
+  call.receive({ type: 'workflow_receipt', data: 'AAAA' })
+  call.receive({ type: 'text', role: 'agent', text: 'Opened YouTube.', final: true })
+  assert.deepEqual(played, [])
+  assert.deepEqual(said, ['Opened YouTube.'])
+  assert(!modes.includes('Speaking') && !call.workflowReceipt && !call.muted)
+  call.setSilent(false)
+  call.receive({ type: 'audio', data: 'AAAA' })
+  assert.deepEqual(played, ['AAAA'])
+  const volumes = []
+  call.fish = { setOutputVolume: (volume) => volumes.push(volume) }
+  call.setSilent(true)
+  call.setSilent(false)
+  assert.deepEqual(volumes, [0, 1])
+})

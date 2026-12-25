@@ -486,6 +486,26 @@ pub trait Brain: Send + Sync {
             providers::next_step(c.http, c.k, c.p, goal, history, frame, planning),
         )
         .await
+        .map(|(next, _)| next)
+    }
+    /// Whether Decision 2 will look at every screen an action is sent to.
+    fn screens_each_step(&self, c: &Session<'_>) -> bool {
+        c.decision_off().is_none()
+    }
+    /// The next action, and any later ones the model was already sure of.
+    /// Each later one is bound to a fresh view and checked before it is sent.
+    async fn next_moves(
+        &self,
+        c: &Session<'_>,
+        goal: &str,
+        history: &[String],
+        frame: Option<&Frame>,
+        planning: &PlanningContext,
+    ) -> Result<(providers::AgentMove, Vec<providers::AgentMove>)> {
+        Ok((
+            self.next_move(c, goal, history, frame, planning).await?,
+            Vec::new(),
+        ))
     }
     async fn choose(
         &self,
@@ -1301,6 +1321,20 @@ impl Brain for Network {
         c.record(&pick.usage)?;
         ensure!(pick.injection < 0.45, "{}", guard::MODEL_BLOCK);
         Ok(Some(pick))
+    }
+    async fn next_moves(
+        &self,
+        c: &Session<'_>,
+        goal: &str,
+        history: &[String],
+        frame: Option<&Frame>,
+        planning: &PlanningContext,
+    ) -> Result<(providers::AgentMove, Vec<providers::AgentMove>)> {
+        crate::trace::labelled(
+            "next step",
+            providers::next_step(c.http, c.k, c.p, goal, history, frame, planning),
+        )
+        .await
     }
     async fn public_listings(&self, c: &Session<'_>, url: &str) -> Option<String> {
         shopping::fetch(c.http, url).await

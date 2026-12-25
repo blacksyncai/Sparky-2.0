@@ -586,6 +586,29 @@ async function chooseMode(mode, setup = false) {
     renderStatus()
   }
 }
+// A change during a call applies at once and is saved when the call ends,
+// because settings are locked while a call or task is running.
+let silentWish = null
+const repliesSilent = () => silentWish ?? state?.prefs.voice_silent === true
+async function saveSilent() {
+  if (silentWish === null || voice.open) return
+  const on = silentWish
+  try {
+    if (on !== state.prefs.voice_silent) {
+      await send('voice_silent', { on })
+      await refresh()
+    }
+  } finally {
+    if (silentWish === on) silentWish = null
+    renderStatus()
+  }
+}
+async function toggleSilent() {
+  silentWish = !repliesSilent()
+  if (voice.open) voice.setSilent(silentWish)
+  renderStatus()
+  await saveSilent()
+}
 async function chooseModel(field, choice) {
   if (preferenceChange || (floating ? voice?.open : connected) || state.state !== 'idle')
     throw new Error('Finish the current task or call before changing the model.')
@@ -752,6 +775,15 @@ function renderStatus() {
     if (voiceLabel.textContent !== 'Voice' &&
         (widgetView !== 'controls' || busy || state.prefs.local_only || state.prefs.voice !== 'text'))
       voiceLabel.textContent = 'Voice'
+    const quiet = $('#widget-silent')
+    const silent = repliesSilent()
+    if (quiet.dataset.silent !== String(silent)) {
+      quiet.dataset.silent = String(silent)
+      quiet.setAttribute('aria-label', silent ? 'Silent replies on' : 'Talks back. Silent replies off')
+      quiet.title = silent ? 'Sparky acts without talking back. Click for spoken replies.' : 'Click to have Sparky act without talking back.'
+      quiet.innerHTML = icon(silent ? 'speaker-slash' : 'speaker-high') + `<span>${silent ? 'Silent' : 'Talks back'}</span>`
+    }
+    quiet.hidden = state.prefs.voice === 'text'
     const quickVoice = $('#widget-voice-quick')
     if (quickVoice) {
       const suggested = !busy ? configuredVoice(state.prefs, state.keys) : ''
@@ -1617,6 +1649,7 @@ async function init() {
       }
       if (msg && (msg !== voiceText || !voice.open)) {
         voiceText = msg
+        if (!voice.open) protect(null, saveSilent)
         if (permissionIssue) renderAccess()
         if (!voice.open && !['Voice off', 'Call ended', 'Voice setup cancelled'].includes(msg)) {
           voiceEnded = msg
@@ -1790,6 +1823,7 @@ async function init() {
         $('.width-setting output').textContent = '424'
         state.widget_width = 424
       })
+    if (action === 'toggle-silent') return protect(b, toggleSilent)
     if (action === 'fold') return widgetView === 'pebble' ? compose() : fold()
     if (action === 'fold-rest') return fold()
     if (action === 'rest-mic') {

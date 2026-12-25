@@ -56,6 +56,15 @@ pub(crate) fn instructions(native: bool) -> String {
     ), studio, switch_voice)
 }
 
+/// With spoken replies off, nobody hears the voice model. Ask it to act first
+/// and keep its words short. The app also plays none of its audio.
+const SILENT: &str = " Spoken replies are turned off. The speaker only sees your words as text. Call the right tool at once, with no words before it. After a tool result, reply in at most eight words. When asked a question, answer it in one or two sentences.";
+pub(crate) fn hush(instructions: &mut Value, silent: bool) {
+    if let Some(text) = instructions.as_str().filter(|_| silent) {
+        *instructions = json!(format!("{text}{SILENT}"));
+    }
+}
+
 const TOOL_TIMEOUT: &str = "Voice tool timed out";
 type StopReason = (&'static str, &'static str, &'static [&'static str]);
 // Engine messages that are fixed text, with the receipt code and the reason
@@ -650,9 +659,15 @@ async fn connect(
     voice: &str,
     locale: &str,
     which: Speech,
+    silent: bool,
     resume: Option<&str>,
 ) -> Result<dial::Socket> {
-    handshake(keys, setup(voice, locale, which, resume)).await
+    let mut payload = setup(voice, locale, which, resume);
+    hush(
+        &mut payload["setup"]["systemInstruction"]["parts"][0]["text"],
+        silent,
+    );
+    handshake(keys, payload).await
 }
 
 async fn handshake(keys: &Keys, payload: Value) -> Result<dial::Socket> {
@@ -1233,13 +1248,15 @@ impl Voice {
                     keys: &keys,
                 };
                 let token = service
-                    .session_with_voice(&prefs.agent_id, &prefs.fish_voice)
+                    .session_with_voice(&prefs.agent_id, &prefs.fish_voice, prefs.voice_silent)
                     .await?;
                 ensure!(self.current(id), "Call was cancelled");
                 Ok(json!({"id":id,"token":token}))
             }
             Speech::Duplex => {
-                let interaction = duplex::Interaction::create(&rt, &prefs.duplex_voice).await?;
+                let interaction =
+                    duplex::Interaction::create(&rt, &prefs.duplex_voice, prefs.voice_silent)
+                        .await?;
                 self.call
                     .lock()
                     .unwrap()
@@ -1258,6 +1275,7 @@ impl Voice {
                         &prefs.gemini_voice,
                         &prefs.gemini_locale,
                         which,
+                        prefs.voice_silent,
                         None,
                     ),
                 )
@@ -1323,7 +1341,7 @@ impl Voice {
                                         // Drop buffered samples on a leg change. Keep the same
                                         // local call, cancellation token and tool ID registry.
                                         while audio_rx.try_recv().is_ok() {}
-                                        let socket = timeout(Duration::from_secs(16), connect(&keys, &prefs.gemini_voice, &prefs.gemini_locale, which, Some(&handle))).await.context("Reconnect timed out")??;
+                                        let socket = timeout(Duration::from_secs(16), connect(&keys, &prefs.gemini_voice, &prefs.gemini_locale, which, prefs.voice_silent, Some(&handle))).await.context("Reconnect timed out")??;
                                         (writer, reader) = socket.split();
                                         while let Ok(msg) = rx.try_recv() {
                                             if msg.get("toolResponse").is_some() {
@@ -2106,6 +2124,12 @@ mod tests {
             setup("Aoede", "", Speech::Gemini, None)["setup"]["sessionResumption"],
             json!({})
         );
+        let mut spoken = live["setup"]["systemInstruction"]["parts"][0]["text"].clone();
+        let words = spoken.clone();
+        hush(&mut spoken, false);
+        assert_eq!(spoken, words);
+        hush(&mut spoken, true);
+        assert_eq!(spoken, format!("{}{SILENT}", words.as_str().unwrap()));
         let prior = setup("Aoede", "", Speech::Gemini4, None);
         assert_eq!(prior["setup"]["model"], "models/gemini-4-live");
         assert!(prior["setup"].get("sessionResumption").is_none());

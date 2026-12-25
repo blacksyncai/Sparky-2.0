@@ -401,3 +401,24 @@ test('Stopping a Duplex reply silences the rest of it and leaves the microphone 
   assert.equal(played.at(-1), speech(20))
   assert.equal(played.length, 3)
 })
+
+test('A silent Duplex call stays silent after an interruption and can speak again', async (t) => {
+  const { peer, mic } = rig(t)
+  await peer.attach()
+  peer.leg.output = { level: () => 0, close() {} }
+  peer.leg.speaker = { muted: false, pause() {} }
+  peer.setMuted(false)
+  peer.setSilent(true)
+  assert(peer.leg.speaker.muted && mic.enabled)
+  peer.hushed = peer.leg
+  peer.quietAt = 0
+  peer.endHush(60_000)
+  assert(peer.leg.speaker.muted)
+  peer.setSilent(false)
+  assert(!peer.leg.speaker.muted)
+  const played = []
+  peer.direct = { push: (data) => played.push(data), player: { stop: () => played.push('stop') }, setMuted() {}, end() {} }
+  peer.setSilent(true)
+  peer.bridge({ event_type: 'output.audio.append', data: 'AAAA' })
+  assert.deepEqual(played, ['stop'])
+})

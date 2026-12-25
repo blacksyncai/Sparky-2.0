@@ -135,7 +135,9 @@ pub fn direct_shortcut(input: &str) -> Option<DirectShortcut> {
         | "scroll down a little bit"
         | "scroll down a bit more"
         | "scroll down a little more"
-        | "scroll down again" => Some(DirectShortcut::Scroll {
+        | "scroll down again"
+        | "keep scrolling"
+        | "keep scrolling down" => Some(DirectShortcut::Scroll {
             lines: -6,
             label: "Scrolled down",
         }),
@@ -156,7 +158,8 @@ pub fn direct_shortcut(input: &str) -> Option<DirectShortcut> {
         | "scroll up a little bit"
         | "scroll up a bit more"
         | "scroll up a little more"
-        | "scroll up again" => Some(DirectShortcut::Scroll {
+        | "scroll up again"
+        | "keep scrolling up" => Some(DirectShortcut::Scroll {
             lines: 6,
             label: "Scrolled up",
         }),
@@ -188,11 +191,15 @@ pub fn direct_shortcut(input: &str) -> Option<DirectShortcut> {
                 browser_only: true,
             })
         }
-        "new tab" | "open a new tab" | "open new tab" => Some(DirectShortcut::Key {
-            key: "new_tab",
-            label: "Opened a new tab",
-            browser_only: true,
-        }),
+        "new tab" | "a new tab" | "open a new tab" | "open new tab" | "open up a new tab"
+        | "open up new tab" | "open another tab" | "open me a new tab" | "make a new tab"
+        | "create a new tab" | "start a new tab" | "pull up a new tab" | "bring up a new tab" => {
+            Some(DirectShortcut::Key {
+                key: "new_tab",
+                label: "Opened a new tab",
+                browser_only: true,
+            })
+        }
         "next tab"
         | "go to next tab"
         | "go to the next tab"
@@ -608,6 +615,19 @@ mod procedure_tests {
             Some("dark mode off")
         );
         assert!(direct_shortcut("delete all files").is_none());
+        for request in [
+            "Hey, open up a new tab",
+            "Open up a new tab for me",
+            "Sparky, make a new tab please",
+        ] {
+            assert!(
+                matches!(
+                    direct_shortcut(request),
+                    Some(DirectShortcut::Key { key: "new_tab", .. })
+                ),
+                "{request}"
+            );
+        }
         for (request, expected) in [
             ("Could you scroll up a notch?", 2),
             ("Scroll down a tiny bit please", -2),
@@ -616,6 +636,7 @@ mod procedure_tests {
             ("scroll up further", 12),
             ("page down", -12),
             ("page up", 12),
+            ("keep scrolling", -6),
         ] {
             assert!(
                 matches!(direct_shortcut(request), Some(DirectShortcut::Scroll { lines, .. }) if lines == expected),

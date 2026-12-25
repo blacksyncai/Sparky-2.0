@@ -38,7 +38,7 @@ Prerequisites: **Node.js 24+**, **Rust 1.95+** (`rustup`), Xcode Command Line To
 
 ```sh
 npm ci --ignore-scripts --no-audit --no-fund
-npm run dev
+npm start
 ```
 
 Optional developer diagnostics and sandbox profile:
@@ -48,7 +48,7 @@ cargo run --manifest-path src-rust/Cargo.toml --bin reflexdesk -- doctor
 HOVER_DATA_DIR=/tmp/hover-try npm run dev
 ```
 
-When running via `npm run dev` on macOS, grant Accessibility, Input Monitoring, and Screen Recording to the **terminal app** that launched Hover, then quit and reopen the terminal. Building a signed local bundle (`python3 scripts/macos-signing.py init` then `scripts/build-macos-app.sh`) gives `Hover.app` its own identity across rebuilds.
+`npm start` runs an optimized build. `npm run dev` builds faster and runs slower. When running from source on macOS, grant Accessibility, Input Monitoring, and Screen Recording to the **terminal app** that launched Hover, then quit and reopen the terminal. Building a signed local bundle (`python3 scripts/macos-signing.py init` then `scripts/build-macos-app.sh`) gives `Hover.app` its own identity across rebuilds.
 
 ## Step 1: Connect one execution model
 

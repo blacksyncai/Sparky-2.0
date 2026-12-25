@@ -99,6 +99,7 @@ const fixtures = (opts = 'light') => {
       duplex_voice: 'Fola',
       mic: '',
       start_muted: false,
+      voice_silent: false,
       local_url: 'http://127.0.0.1:11434/v1',
       local_model: 'test',
       compatible_url: 'https://example.org/v1',
@@ -284,6 +285,10 @@ const fixtures = (opts = 'light') => {
             lab.finish = resolve
           })
         return { ok: true, ms: 84 }
+      }
+      if (op === 'voice_silent') {
+        lab.state.prefs.voice_silent = data.on
+        return null
       }
       if (op === 'enable_screen') {
         state.prefs.screen = data.screen
@@ -2184,6 +2189,19 @@ const run = async (engine) => {
         assert((await calls('widget_size')).at(-1).data.reset)
         assert.equal(await page.inputValue('#bar-width'), '424')
         checks.push(name + ' widget drag, click, resize and reset')
+        assert.equal((await page.textContent('#widget-silent')).trim(), 'Talks back')
+        await page.click('#widget-silent')
+        await page.waitForFunction(() => document.querySelector('#widget-silent').textContent.trim() === 'Silent')
+        assert.deepEqual((await calls('voice_silent')).at(-1).data, { on: true })
+        assert.equal(await page.getAttribute('#widget-silent', 'aria-label'), 'Silent replies on')
+        const wide = page.viewportSize()
+        await page.setViewportSize({ width: 316, height: wide.height })
+        assert(await page.$eval('.width-setting', (row) => row.scrollWidth <= row.clientWidth), 'The silent switch fits the narrowest bar')
+        await snap('widget-silent-narrow')
+        await page.setViewportSize(wide)
+        await page.click('#widget-silent')
+        await page.waitForFunction(() => document.querySelector('#widget-silent').textContent.trim() === 'Talks back')
+        checks.push(name + ' silent replies toggle')
         const beforeChoices = (await calls('show')).length
         const beforeModelChoices = (await calls('select_model')).length
         for (const [field, value] of [

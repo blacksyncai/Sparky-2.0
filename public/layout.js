@@ -145,7 +145,7 @@ export function widget() {
       <div><small>Execution model</small>${select('widget-planner', executors, 'Execution model')}</div>
       <div><small id="widget-voice-label" role="status">Voice</small>${select('widget-voice', voices, 'Voice service')}</div>
     </div>
-    <div class="width-setting"><label for="bar-width">Bar width</label><input id="bar-width" type="range" min="316" max="640" step="4" value="424"><output for="bar-width">424</output><button type="button" id="widget-voice-quick" data-action="enable-voice-quick" hidden></button><button type="button" data-action="reset-place">Reset position &amp; size</button></div>
+    <div class="width-setting"><label for="bar-width">Bar width</label><input id="bar-width" type="range" min="316" max="640" step="4" value="424"><output for="bar-width">424</output><button type="button" id="widget-silent" data-action="toggle-silent"></button><button type="button" id="widget-voice-quick" data-action="enable-voice-quick" hidden></button><button type="button" data-action="reset-place">Reset position &amp; size</button></div>
   </div>
   <button type="button" class="task-mark" data-grab data-action="task-controls" title="Show controls" aria-label="Show controls">${iris}<img class="live-fire" alt="" src="./firecrawl.png"></button>
   <div class="widget-strip lower">

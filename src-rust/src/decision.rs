@@ -281,20 +281,35 @@ pub async fn send(http: &Client, k: &Keys, purpose: &'static str, body: Value) -
         crate::trace::record(kind, purpose, ms(), 0, 0., note);
         anyhow::Error::new(failure)
     };
-    let reply = http
-        .post(format!("{}/decisions", base()))
-        .timeout(Duration::from_secs(10))
-        .header("x-goog-api-key", key)
-        .json(&body)
-        .send()
-        .await
-        .map_err(|e| {
+    // A reused connection the server has since closed, or one overloaded
+    // server, fails at once. Scoring changes nothing, so ask one more time
+    // rather than lose Decision 2 for this step. A slow failure is not repeated.
+    let mut attempt = 0;
+    let reply = loop {
+        attempt += 1;
+        let sent = http
+            .post(format!("{}/decisions", base()))
+            .timeout(Duration::from_secs(10))
+            .header("x-goog-api-key", key)
+            .json(&body)
+            .send()
+            .await;
+        let again = match &sent {
+            Ok(reply) => matches!(reply.status().as_u16(), 500 | 502 | 503),
+            Err(error) => !error.is_timeout(),
+        };
+        if again && attempt == 1 && ms() < 600. {
+            tokio::time::sleep(Duration::from_millis(80)).await;
+            continue;
+        }
+        break sent.map_err(|e| {
             fail(Failure::Unavailable(if e.is_timeout() {
                 "timed out"
             } else {
                 "could not connect"
             }))
         })?;
+    };
     let status = reply.status();
     // Error bodies are read only to classify them. They are never shown or logged.
     let bytes = reply

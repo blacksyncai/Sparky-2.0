@@ -1243,6 +1243,12 @@ impl Desktop {
                     self.connections.write(rt, p)?;
                 }
             }
+            "voice_silent" if matches!(label, "widget" | "console") => {
+                let _change = rt.edit()?;
+                let mut p = rt.preferences();
+                p.voice_silent = data["on"].as_bool().context("Choose on or off")?;
+                self.connections.write(rt, p)?;
+            }
             "enable_screen" => {
                 let _change = rt.edit()?;
                 let mut p = rt.preferences();
