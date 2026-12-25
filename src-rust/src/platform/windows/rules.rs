@@ -321,7 +321,6 @@ pub fn shortcut(roots: &[PathBuf], exe: &str) -> Option<PathBuf> {
 }
 
 /// Stable non-zero 64-bit identity derived from a Windows UIA `RuntimeId`.
-#[cfg_attr(not(windows), allow(dead_code))]
 pub fn runtime_id_hash(runtime_id: &[i32]) -> u64 {
     use sha2::{Digest, Sha256};
     if runtime_id.is_empty() {
@@ -341,7 +340,6 @@ pub fn runtime_id_hash(runtime_id: &[i32]) -> u64 {
 }
 
 /// Choose the display with the largest intersection area for `window`.
-#[cfg_attr(not(windows), allow(dead_code))]
 pub fn display_for_rect(window: Rect, screens: &[(u32, Rect)]) -> Option<u32> {
     if !window.valid() {
         return None;
@@ -369,7 +367,6 @@ pub fn display_for_rect(window: Rect, screens: &[(u32, Rect)]) -> Option<u32> {
 
 /// Number of `Ctrl+Shift+PageUp` (negative) or `Ctrl+Shift+PageDown` (positive)
 /// steps needed to move a tab from `from_index` to `to_index`.
-#[cfg_attr(not(windows), allow(dead_code))]
 pub fn tab_move_steps(from_index: usize, to_index: usize, len: usize) -> Option<(bool, usize)> {
     if len < 2 || from_index >= len || to_index >= len || from_index == to_index {
         return None;

@@ -3,6 +3,7 @@
 use reflexdesk::model;
 
 #[path = "../src/platform/windows/rules.rs"]
+#[allow(dead_code)]
 mod rules;
 
 use model::Rect;
