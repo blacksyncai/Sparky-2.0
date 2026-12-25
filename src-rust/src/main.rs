@@ -18,7 +18,7 @@ fn main() {
         }
         Some("--version" | "-V") => {
             attach_console();
-            println!("Hover {}", env!("CARGO_PKG_VERSION"));
+            println!("Sparky {}", env!("CARGO_PKG_VERSION"));
         }
         _ => reflexdesk::shell::run(),
     }

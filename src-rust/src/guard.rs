@@ -551,7 +551,7 @@ fn is_scroll_gesture(gesture: &Gesture) -> bool {
     }
 }
 
-pub(crate) const PARTIAL_REVIEW: &str = "Hover read only part of this window. Check the action.";
+pub(crate) const PARTIAL_REVIEW: &str = "Sparky read only part of this window. Check the action.";
 fn assess(
     f: &Frame,
     s: &Step,

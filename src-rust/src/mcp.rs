@@ -45,7 +45,7 @@ impl Default for Access {
 }
 
 fn server_info() -> Value {
-    json!({"name":"reflexdesk","title":"Hover","version":env!("CARGO_PKG_VERSION")})
+    json!({"name":"reflexdesk","title":"Sparky","version":env!("CARGO_PKG_VERSION")})
 }
 pub fn fail(id: Value, code: i32, message: &str) -> Value {
     json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})

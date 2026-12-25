@@ -974,33 +974,33 @@ impl Permissions {
     pub fn control_issue_on(&self, supports: &crate::platform::Capabilities) -> &'static str {
         if !supports.desktop_control {
             return if supports.platform == "linux" {
-                "For the Hyprland preview, launch Hover with HOVER_HYPRLAND_CONTROL=1. Run reflexdesk doctor to check support."
+                "For the Hyprland preview, launch Sparky with HOVER_HYPRLAND_CONTROL=1. Run reflexdesk doctor to check support."
             } else {
                 "Desktop control is not available on this operating system yet. Chat, research, Studio, memory and voice still work."
             };
         }
         if supports.platform == "linux" {
             return if !self.accessibility {
-                "Open Desktop setup to turn on desktop accessibility so Hover can read controls."
+                "Open Desktop setup to turn on desktop accessibility so Sparky can read controls."
             } else if !self.monitor {
-                "The input monitor that pauses Hover when you move the mouse or type is not running. Restart Hover."
+                "The input monitor that pauses Sparky when you move the mouse or type is not running. Restart Sparky."
             } else {
                 "Bring the window you want to control to the front, then try again."
             };
         }
         if supports.platform == "windows" {
             return if !self.monitor {
-                "The input monitor that pauses Hover when you move the mouse or type is not running. Restart Hover."
+                "The input monitor that pauses Sparky when you move the mouse or type is not running. Restart Sparky."
             } else {
                 "Bring the window you want to control to the front, then try again."
             };
         }
         if !self.accessibility {
-            "Open Desktop setup to allow Accessibility for this copy of Hover."
+            "Open Desktop setup to allow Accessibility for this copy of Sparky."
         } else if !self.monitor_allowed && !self.monitor {
-            "Open Desktop setup to allow Input Monitoring for this copy of Hover."
+            "Open Desktop setup to allow Input Monitoring for this copy of Sparky."
         } else {
-            "Desktop control is reconnecting. Restart Hover if the input monitor stays offline."
+            "Desktop control is reconnecting. Restart Sparky if the input monitor stays offline."
         }
     }
 }

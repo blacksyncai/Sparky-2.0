@@ -302,7 +302,7 @@ const fixtures = (opts = 'light') => {
         fire('settings', state)
       }
       if (op === 'client_command')
-        return { command: '/Applications/Hover.app/Contents/MacOS/reflexdesk', args: ['mcp'] }
+        return { command: '/Applications/Sparky.app/Contents/MacOS/reflexdesk', args: ['mcp'] }
       if (op === 'phone') {
         if (data.action !== 'status' && data.action !== 'show') phone = data.action === 'start'
         return { active: phone, paired: false, port: 17214, code: data.action === 'show' ? 'ABCDEF123456' : null }
@@ -1093,7 +1093,7 @@ const run = async (engine) => {
           Object.assign(lab.state,lab.beforeChecks)
           lab.fire('settings',lab.state)
         })
-        checks.push(name + ' check Hover distinguishes text, images and input status, practice and stale settings')
+        checks.push(name + ' check Sparky distinguishes text, images and input status, practice and stale settings')
         const spaceCalls = (await calls('voice_toggle')).length
         await page.evaluate(() => document.activeElement?.blur())
         await page.keyboard.press('Space')
@@ -1460,7 +1460,7 @@ const run = async (engine) => {
         for (const format of ['desktop', 'editor', 'toml', 'command']) {
           await page.selectOption('#format-choice', format)
           const config = await page.inputValue('#config-text')
-          assert.match(config, /Hover.app/)
+          assert.match(config, /Sparky.app/)
           assert.doesNotMatch(config, /mock-session|[Tt]oken|17213/)
           if (format === 'desktop') {
             assert.deepEqual(JSON.parse(config).mcpServers.reflexdesk.args, ['mcp'])
@@ -1587,7 +1587,7 @@ const run = async (engine) => {
         await click('[data-login=claude]')
         await click('#one-time summary')
         await snap('providers-sign-in')
-        const switched = 'Hover now uses Claude CLI, because Local was not ready. You can change this in Connections.'
+        const switched = 'Sparky now uses Claude CLI, because Local was not ready. You can change this in Connections.'
         await page.evaluate((notice) => { lab.loginNotice = notice }, switched)
         await page.fill('#sign-in-code', 'fixture')
         await click('[data-auth=code]')
@@ -2002,7 +2002,7 @@ const run = async (engine) => {
         assert.equal((await calls('run')).length, 0)
         // With access settled, setup moves on to a model that cannot answer yet.
         await page.evaluate(() => {
-          lab.state.needs = 'Hover could not read the saved Anthropic key. Allow access in your system credential store, then press Refresh in Connections'
+          lab.state.needs = 'Sparky could not read the saved Anthropic key. Allow access in your system credential store, then press Refresh in Connections'
           lab.fire('settings', lab.state)
         })
         await action('enable-screen')
@@ -2280,7 +2280,7 @@ const run = async (engine) => {
           lab.fire('settings', lab.state)
         })
         assert.equal(await page.locator('#widget-banner [data-perm]').count(), 0)
-        assert.match(await page.innerText('#widget-banner'), /Restart Hover/)
+        assert.match(await page.innerText('#widget-banner'), /Restart Sparky/)
         assert.equal(await page.innerText('.status'), 'Reconnecting input')
         await snap('widget-reconnecting')
         await page.evaluate(() => {
@@ -2827,7 +2827,7 @@ const run = async (engine) => {
         await page.evaluate(() => lab.fire('review', {
           ...lab.card, nonce: 'scroll', label: 'Scroll 6 lines down', context: 'Google Chrome',
           details: 'Scroll 6 lines down\nGoogle Chrome',
-          reason: 'Hover read only part of this window. Check the action.', probability: 0,
+          reason: 'Sparky read only part of this window. Check the action.', probability: 0,
         }))
         assert.match(await page.innerText('#reason'), /only part of this window/)
         assert(await page.locator('#reason').evaluate(el => el.scrollHeight <= el.clientHeight + 1))
@@ -2837,7 +2837,7 @@ const run = async (engine) => {
         await page.evaluate(() => lab.fire('review', {
           ...lab.card, nonce: 'read-scroll', label: 'Scroll down and read both views', context: 'Google Chrome',
           details: 'Scroll 525 px down and read both views\nGoogle Chrome',
-          reason: 'Hover read only part of this window. Check the action.', probability: 0,
+          reason: 'Sparky read only part of this window. Check the action.', probability: 0,
         }))
         assert.match(await page.innerText('#action-title'), /read both views/)
         assert(await page.locator('#action-title').evaluate(el => el.scrollWidth <= el.clientWidth + 1))

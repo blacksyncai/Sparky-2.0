@@ -103,7 +103,7 @@ export function coding({ send, notify, protect, ask, current }) {
         format: changed ? 'patch' : 'txt',
         data: changed ? makePatch(file, base, result) : result,
       })
-      notify('Saved to Downloads · Hover')
+      notify('Saved to Downloads · Sparky')
     })
   $('#code-job').onsubmit = (e) => {
     e.preventDefault()

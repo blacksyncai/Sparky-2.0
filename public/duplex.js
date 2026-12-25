@@ -7,7 +7,7 @@ const stop = 'pause_or_stop_agent'
 const tools = new Set(voiceTools)
 const mutedAction = {
   spoken:
-    'The microphone is muted, so Hover blocked this action. Ask the caller to unmute, or to hold the button until the action starts.',
+    'The microphone is muted, so Sparky blocked this action. Ask the caller to unmute, or to hold the button until the action starts.',
   shown: 'Action blocked. Unmute, then ask again.',
 }
 const unreachable = () => Object.assign(Error('Gemini audio could not connect'), { unreachable: true })

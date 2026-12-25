@@ -131,14 +131,14 @@ pub(super) struct CloseRequest {
 
 pub(super) fn close_request(goal: &str) -> Option<CloseRequest> {
     static EXPLICIT: LazyLock<regex::Regex> = LazyLock::new(|| {
-        regex::Regex::new(r"^(?:(?:i['’]m done with those,? )?you can )?close (?:all (?:of )?)?(?:the |those |these )?tabs (?:that )?(?:you|hover|it) (?:just |recently )?opened(?: (?:just now|earlier))?$").unwrap()
+        regex::Regex::new(r"^(?:(?:i['’]m done with those,? )?you can )?close (?:all (?:of )?)?(?:the |those |these )?tabs (?:that )?(?:you|hover|sparky|it) (?:just |recently )?opened(?: (?:just now|earlier))?$").unwrap()
     });
     static RECENT: LazyLock<regex::Regex> = LazyLock::new(|| {
         regex::Regex::new(concat!(
             r"^close (?:only )?(?:all (?:of )?)?(?:the |those |these )?(?:",
             r"(?:(?:newly|recently|just) )?opened tabs|",
-            r"(?:new )?tabs (?:(?:that )?(?:(?:you|hover|it|we|were|got) )?(?:just |recently )?opened",
-            r"(?: (?:just now|earlier|by (?:you|hover)|(?:during|in|by|from) (?:the )?(?:last|previous) (?:task|request|step|action|turn)))?|",
+            r"(?:new )?tabs (?:(?:that )?(?:(?:you|hover|sparky|it|we|were|got) )?(?:just |recently )?opened",
+            r"(?: (?:just now|earlier|by (?:you|hover|sparky)|(?:during|in|by|from) (?:the )?(?:last|previous) (?:task|request|step|action|turn)))?|",
             r"from (?:earlier|(?:the )?(?:last|previous) (?:task|request|step|action|turn)))",
             r")(?: (?:for|from|on) (?:the |those |these )?(?:(?:feed|current|source|original|selected|unpinned|non[- ]pinned) )*",
             r"(?:posts?|links?|articles?|pages?|results?|feed|stories|site))?",
@@ -587,7 +587,7 @@ pub(super) fn tab_ids_ordered(device: &dyn DesktopDriver, window: &WindowInfo) -
     let tabs: BTreeSet<_> = ids.iter().copied().collect();
     ensure!(
         !ids.is_empty() && tabs.len() == ids.len() && !tabs.contains(&0),
-        "Hover couldn’t verify the browser tab identities"
+        "Sparky couldn’t verify the browser tab identities"
     );
     Ok(ids)
 }
@@ -683,7 +683,7 @@ impl Run<'_> {
             {
                 ensure!(
                     engine.device.permissions().accessibility,
-                    "Allow Accessibility for Hover to read the browser's links."
+                    "Allow Accessibility for Sparky to read the browser's links."
                 );
             }
             if let Some(chat) = self.chat.filter(|_| self.origin == Origin::Voice) {
@@ -725,7 +725,7 @@ impl Run<'_> {
                 bail!("The requested display has no visible browser window with the source feed.");
             }
             bail!(
-                "Bring the source page to the front in your browser so Hover can read its links."
+                "Bring the source page to the front in your browser so Sparky can read its links."
             );
         };
         if let Some(chat) = self.chat {
@@ -740,7 +740,7 @@ impl Run<'_> {
         );
         engine.event("desktop", json!({"req_id":self.id,"mode":self.mode}));
         let source = web_url(&page.document).context(
-            "Hover couldn’t read the active web page’s address. Wait for it to load and try again.",
+            "Sparky couldn’t read the active web page’s address. Wait for it to load and try again.",
         )?;
         c.p.require_network()?;
         let links = page.links.take().context(
@@ -821,7 +821,7 @@ impl Run<'_> {
         }
         ensure!(
             destination == Destination::Window || page.tabs > 0,
-            "Hover couldn’t verify the current browser’s tab strip."
+            "Sparky couldn’t verify the current browser’s tab strip."
         );
         ensure!(
             std::env::var_os("REFLEXDESK_TARGET_PID").is_none(),

@@ -1163,12 +1163,12 @@ impl Desktop {
             "reveal_app" => {
                 // Never accept a filesystem path from a webview.
                 let bundle =
-                    running_bundle().context("Launch the installed copy of Hover first.")?;
+                    running_bundle().context("Launch the installed copy of Sparky first.")?;
                 let status = std::process::Command::new("/usr/bin/open")
                     .arg("-R")
                     .arg(bundle)
                     .status()?;
-                ensure!(status.success(), "Could not reveal Hover in Finder.");
+                ensure!(status.success(), "Could not reveal Sparky in Finder.");
             }
             // Both the widget and the session answer can reopen an existing result.
             // Reuse the local decoder without asking an image provider for a new one.
@@ -1377,7 +1377,7 @@ impl Desktop {
             "voice_minimize" if label == "console" => {
                 let console = app
                     .get_webview_window("console")
-                    .context("The Hover console is unavailable")?;
+                    .context("The Sparky console is unavailable")?;
                 console.minimize()?;
             }
             "voice_meter" if label == "widget" => {
@@ -1852,7 +1852,7 @@ fn internal(u: &tauri::Url) -> bool {
 fn windows(app: &AppHandle) -> Result<()> {
     let protect_capture = !settings::env_flag("HOVER_ALLOW_CAPTURE");
     let main = WebviewWindowBuilder::new(app, "console", WebviewUrl::App("index.html".into()))
-        .title("Hover")
+        .title("Sparky")
         .inner_size(1220., 806.)
         .min_inner_size(940., 660.)
         .center()
@@ -1873,7 +1873,7 @@ fn windows(app: &AppHandle) -> Result<()> {
             id,
             WebviewUrl::App(format!("index.html?surface={id}").into()),
         )
-        .title(format!("Hover {id}"))
+        .title(format!("Sparky {id}"))
         .decorations(false)
         .transparent(true)
         .shadow(false)
@@ -2185,12 +2185,12 @@ fn startup(app: &AppHandle) -> Result<()> {
     let widget = item("widget", "Show controls")?;
     let reset_place = item("reset_place", "Reset bar position")?;
     let halt = item("stop", "Stop current task")?;
-    let quit = item("quit", "Quit Hover")?;
+    let quit = item("quit", "Quit Sparky")?;
     let menu = Menu::with_items(app, &[&console, &widget, &reset_place, &halt, &quit])?;
     if let Some(icon) = app.default_window_icon() {
         TrayIconBuilder::new()
             .icon(icon.clone())
-            .tooltip("Hover")
+            .tooltip("Sparky")
             .menu(&menu)
             .show_menu_on_left_click(false)
             .on_tray_icon_event(|tray, event| {
@@ -2274,7 +2274,7 @@ fn profile_lock(dir: &std::path::Path) -> Result<()> {
         .write(true)
         .open(dir.join("instance.lock"))?;
     file.try_lock()
-        .map_err(|_| anyhow::anyhow!("Another copy of Hover is already using this data folder"))?;
+        .map_err(|_| anyhow::anyhow!("Another copy of Sparky is already using this data folder"))?;
     LOCKS.lock().unwrap().push(file);
     Ok(())
 }

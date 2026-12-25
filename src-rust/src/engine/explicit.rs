@@ -49,7 +49,7 @@ impl Run<'_> {
     pub(super) async fn point(&mut self, c: &Session<'_>, label: &str) -> Result<Value> {
         ensure!(
             self.origin != Origin::Mcp,
-            "Ask Hover directly to point to a control."
+            "Ask Sparky directly to point to a control."
         );
         ensure!(
             self.mode != Mode::Background,

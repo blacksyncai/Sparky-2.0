@@ -199,7 +199,7 @@ impl<'a> Target<'a> {
         let status = reply.status();
         ensure!(
             !status.is_redirection(),
-            "Local server redirected the key test. Hover sends a key only to the saved address."
+            "Local server redirected the key test. Sparky sends a key only to the saved address."
         );
         ensure!(
             !matches!(status.as_u16(), 401 | 403),

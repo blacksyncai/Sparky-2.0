@@ -182,7 +182,7 @@ export function consoleUI(ctx) {
       protect(null, find)
     }
   }
-  const checkButton = '<button type="button" class="soft" data-tab="connections" data-destination="check">Check Hover</button>'
+  const checkButton = '<button type="button" class="soft" data-tab="connections" data-destination="check">Check Sparky</button>'
   let visibleError = ''
   function answer(text, extra = {}) {
     const box = $('#answer')
@@ -322,7 +322,7 @@ export function consoleUI(ctx) {
             const divider = earlier ? '<div class="voice-history">Earlier calls</div>' : ''
             const line =
               t.role === 'tool'
-                ? `<div class="speech-line receipt" data-tone="${t.tone}"><span>Hover</span><p>${t.firecrawl ? fireIcon : icon(t.glyph)}${safe(t.text)}${t.heard ? `<small class="heard-line"> · Heard “${safe(t.heard)}”</small>` : ''}</p></div>`
+                ? `<div class="speech-line receipt" data-tone="${t.tone}"><span>Sparky</span><p>${t.firecrawl ? fireIcon : icon(t.glyph)}${safe(t.text)}${t.heard ? `<small class="heard-line"> · Heard “${safe(t.heard)}”</small>` : ''}</p></div>`
                 : `<div class="speech-line" data-speaker="${t.role}"><span>${t.role === 'user' ? 'You' : t.interrupted ? 'Interrupted' : 'Assistant'}</span>${t.role === 'user' ? `<p>${safe(t.text)}</p>` : `<div class="markdown-message">${mdHtml(t, t.text)}</div>`}</div>`
             return divider + line
           })
@@ -362,7 +362,7 @@ export function consoleUI(ctx) {
             <img src="./brand.svg" alt="">
             ${['globe', 'image-square', 'cursor-click', 'stack'].map((glyph) => `<span>${icon(glyph)}</span>`).join('')}
           </div>
-          <p>When Hover uses a tool, you’ll see its progress and results here.</p>
+          <p>When Sparky uses a tool, you’ll see its progress and results here.</p>
         </div>`
   }
   function trackVoiceTool(event) {
@@ -504,7 +504,7 @@ export function consoleUI(ctx) {
     if (!matches.length) {
       list.innerHTML = query
         ? '<p class="hint">No matching workflows.</p>'
-        : '<p class="hint">No saved workflows yet. After a completed task, ask Hover to remember how it did it.</p>'
+        : '<p class="hint">No saved workflows yet. After a completed task, ask Sparky to remember how it did it.</p>'
       return
     }
     const steps = (sequence) =>

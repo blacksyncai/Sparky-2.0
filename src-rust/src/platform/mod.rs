@@ -562,12 +562,12 @@ pub trait DesktopDriver: Send + Sync + 'static {
             .filter(|page| page.window.pid == window.pid && page.window.id == window.id)
             .ok_or_else(|| {
                 anyhow::anyhow!(
-                    "Bring the browser window where Hover opened those tabs to the front."
+                    "Bring the browser window where Sparky opened those tabs to the front."
                 )
             })?;
         ensure!(
             page.has_tab_ids(),
-            "Hover couldn’t verify the browser tab identities"
+            "Sparky couldn’t verify the browser tab identities"
         );
         Ok(page.tab_ids)
     }
@@ -812,7 +812,7 @@ fn windows_executable(app: &str) -> Result<String> {
         | "chatgpt" | "whatsapp" | "telegram" | "vlc" | "capcut" | "teams" | "onenote"
         | "antigravity" => stem,
         _ => anyhow::bail!(
-            "Open this app manually. Hover only launches recognized Windows applications."
+            "Open this app manually. Sparky only launches recognized Windows applications."
         ),
     };
     Ok(format!("{name}.exe"))

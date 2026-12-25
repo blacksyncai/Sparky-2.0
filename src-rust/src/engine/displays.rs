@@ -26,7 +26,7 @@ fn qualifier(input: &str) -> Option<(TargetDisplay, std::ops::Range<usize>)> {
         .unwrap()
     });
     static WORDS: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)\b(?:(?:on|to|onto|from) )?(?<which>your|hover'?s|(?:the |my )?(?:main|primary|other|secondary|side|first|second|third|fourth|left(?:most)?|right(?:most)?|middle|center|centre|top|upper|bottom|lower)) (?:screen|display|monitor)\b").unwrap()
+        Regex::new(r"(?i)\b(?:(?:on|to|onto|from) )?(?<which>your|hover'?s|sparky'?s|(?:the |my )?(?:main|primary|other|secondary|side|first|second|third|fourth|left(?:most)?|right(?:most)?|middle|center|centre|top|upper|bottom|lower)) (?:screen|display|monitor)\b").unwrap()
     });
     if let Some(captures) = NUMBERED.captures(input) {
         let idx = captures.name("num")?.as_str().parse::<usize>().ok()?;
@@ -40,7 +40,7 @@ fn qualifier(input: &str) -> Option<(TargetDisplay, std::ops::Range<usize>)> {
         .replace("my ", "the ");
     let clean = normalized.strip_prefix("the ").unwrap_or(&normalized);
     let target = match clean {
-        "your" | "hovers" | "hover's" => TargetDisplay::Widget,
+        "your" | "hovers" | "hover's" | "sparkys" | "sparky's" => TargetDisplay::Widget,
         "main" | "primary" => TargetDisplay::Main,
         "first" => TargetDisplay::Index(1),
         "secondary" | "second" => TargetDisplay::Secondary,
@@ -271,7 +271,7 @@ pub fn select_relative(
         TargetDisplay::Widget => displays
             .iter()
             .find(|d| d.widget)
-            .context("Show Hover’s widget to choose its display"),
+            .context("Show Sparky’s widget to choose its display"),
         TargetDisplay::Secondary => {
             let mut secondary = displays.iter().filter(|d| !d.primary);
             let display = secondary
@@ -291,7 +291,7 @@ pub fn select_relative(
             );
             let reference = match reference {
                 Some(id) if displays.iter().any(|d| d.id == id) => id,
-                Some(_) => bail!("The display Hover was using has disconnected"),
+                Some(_) => bail!("The display Sparky was using has disconnected"),
                 None => select(displays, TargetDisplay::Widget)?.id,
             };
             displays
@@ -448,9 +448,9 @@ pub(super) fn describe(displays: &[Display], redactor: &guard::Redactor) -> Stri
     let mut lines = Vec::new();
     for display in displays {
         let role = match (display.primary, display.widget) {
-            (true, true) => "main display and Hover’s screen",
+            (true, true) => "main display and Sparky’s screen",
             (true, false) => "main display",
-            (false, true) => "Hover’s screen",
+            (false, true) => "Sparky’s screen",
             (false, false) => "secondary display",
         };
         let mut apps = Vec::new();

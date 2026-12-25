@@ -116,7 +116,7 @@ const chatToolbar = `<div class="chat-toolbar">
   ${button('clear-chat', 'trash', 'Clear this chat', 'clear-chat')}
 </div>`
 // The same small mark opens the conversation at rest and the controls during a call.
-const iris = `<span class="iris" aria-hidden="true"><i></i><i></i><i></i><svg viewBox="0 0 24 24"><path d="M5.3 3.4 20 9.6a1.7 1.7 0 0 1 .1 3.1l-5.4 2.1-2.2 5.4a1.7 1.7 0 0 1-3.1-.1L3.2 5.4a1.6 1.6 0 0 1 2.1-2Z"/></svg></span>`
+const iris = `<span class="iris" aria-hidden="true"><i></i><i></i><i></i><svg viewBox="14 12 40 40"><path d="M22 16h13c6.1 0 10 3.3 10 8.4 0 3.3-1.8 5.7-4.7 6.9 3.6 1 5.9 3.7 5.9 7.6 0 5.6-4.2 9.1-11 9.1H22V16zm12.2 12.6c2.6 0 4.2-1.3 4.2-3.5s-1.6-3.4-4.2-3.4h-5.4v6.9h5.4zm.7 13.3c2.8 0 4.5-1.4 4.5-3.8 0-2.3-1.7-3.7-4.5-3.7h-6.1v7.5h6.1z"/></svg></span>`
 export function widget() {
   return `<div class="instrument bar">
   <h1 class="screen-reader">Floating controls</h1>
@@ -131,7 +131,7 @@ export function widget() {
   <button class="rest-mic" type="button" data-action="rest-mic" aria-label="Talk now">${icon('microphone')}</button>
   <button class="rest-fold" type="button" data-action="fold-rest" aria-label="Minimize to cursor">${icon('x')}</button>
   <div class="welcome-line" hidden>
-    <div><b>How should Hover act?</b><p>Safety asks before sensitive actions. YOLO shares window labels with your model and skips approval, even for purchases.</p></div>
+    <div><b>How should Sparky act?</b><p>Safety asks before sensitive actions. YOLO shares window labels with your model and skips approval, even for purchases.</p></div>
     <div><button type="button" data-action="start-yolo">Use YOLO</button><button type="button" data-action="keep-drive">Use Safety</button></div>
   </div>
   <div id="widget-banner" class="widget-banner" hidden></div>
@@ -167,7 +167,7 @@ export function overlay() {
   return `<h1 class="screen-reader">Current target</h1><div class="reticle"><i></i><i></i><i></i><i></i><span></span></div><div class="label" hidden></div>`
 }
 export function confirm() {
-  const pauseHint = 'If input pauses the task, choose Resume in the Hover widget. The original approval timer still applies.'
+  const pauseHint = 'If input pauses the task, choose Resume in the Sparky widget. The original approval timer still applies.'
   return `<section class="confirm-card" role="alertdialog" aria-labelledby="action-title" aria-describedby="review-context reason risk-score">
   <div class="review-heading">${icon('shield-warning')} Review action <button data-action="details" type="button" class="details" aria-expanded="false" aria-controls="review-context">Details</button><span class="timer" role="timer"></span></div>
   <h1 id="action-title">Waiting for a target</h1>
@@ -205,13 +205,13 @@ const modelNeeded = `<section class="intro" id="model-needed" aria-label="Model 
     <div class="intro-row">${icon('brain')}<div><strong>Set up a model</strong><p id="model-hint"></p></div><button class="primary" data-tab="connections" data-destination="planner">Choose a model</button></div>
 </section>`
 const setup = `<section class="intro" id="setup" hidden>
-    <div class="intro-head"><h2>Quick setup</h2><button class="quiet" data-tab="connections" data-destination="check">Check Hover</button><button class="quiet" data-tab="connections">Choose a model ${icon('arrow-right')}</button><button data-action="skip" class="quiet">Skip for now</button></div>
+    <div class="intro-head"><h2>Quick setup</h2><button class="quiet" data-tab="connections" data-destination="check">Check Sparky</button><button class="quiet" data-tab="connections">Choose a model ${icon('arrow-right')}</button><button data-action="skip" class="quiet">Skip for now</button></div>
     <div class="intro-row">${icon('monitor')}<div><strong>Control this computer</strong><p id="access-hint"></p></div><div class="button-row" id="access-steps"></div></div>
     <div class="intro-row">${icon('lightning')}<div><strong>Run without asking</strong><p>Run typed and voice actions without asking, including purchases. Share active window labels with your model.</p></div><button class="primary" data-action="start-yolo">Use YOLO</button></div>
 </section>`
 const starters = `<div class="starters">
   <h2>Try a task</h2>
-  <button data-starter="Open Notes"><span>${icon('cursor-click')}</span><b>Open an app to test Hover</b><small>First step</small>${icon('arrow-up-left')}</button>
+  <button data-starter="Open Notes"><span>${icon('cursor-click')}</span><b>Open an app to test Sparky</b><small>First step</small>${icon('arrow-up-left')}</button>
   <button data-starter="Go on YouTube and search for AI agents"><span>${icon('cursor-click')}</span><b>Control your browser or apps</b><small>Desktop</small>${icon('arrow-up-left')}</button>
   <button data-starter="Create a Nano Banana image of an obsidian minimalist desk at golden hour"><span>${icon('image-square')}</span><b>Create a Nano Banana image in Studio</b><small>Studio</small>${icon('arrow-up-left')}</button>
   <button data-starter="label Hello"><span>${icon('lightning')}</span><b>Show a label on my screen</b><small>Works offline</small>${icon('arrow-up-left')}</button>
@@ -232,7 +232,7 @@ function session() {
       <div class="voice-channel voice-input"><span>${icon('microphone')}Mic input</span><canvas class="input-wave" aria-hidden="true"></canvas></div>
       <div class="voice-switch"><div class="talk">${mic}${mute}</div>
         ${voiceMenu}<span class="billing" hidden>Billed even on mute</span></div>
-      <div class="voice-channel voice-output"><span>${icon('speaker-high')}Hover output</span><canvas class="output-wave" aria-hidden="true"></canvas></div>
+      <div class="voice-channel voice-output"><span>${icon('speaker-high')}Sparky output</span><canvas class="output-wave" aria-hidden="true"></canvas></div>
     </div>
   </div>
   <aside class="voice-tools" aria-labelledby="voice-tools-title">
@@ -375,7 +375,7 @@ function voiceChooser() {
 }
 export function consoleView() {
   return `<div class="desktop">
-  <nav aria-label="Workspace"><div class="logo">${mark}<b>Hover</b></div><div class="nav-items">
+  <nav aria-label="Workspace"><div class="logo">${mark}<b>Sparky<small>by BlackSync</small></b></div><div class="nav-items">
     ${nav('session')}
     ${nav('voice')}
     <div class="nav-group">Tools</div>
@@ -384,7 +384,7 @@ export function consoleView() {
   </nav>
   <article>
     <header class="app-head">
-      <div class="voice-brand">${mark}<b>Hover</b></div>
+      <div class="voice-brand">${mark}<b>Sparky<small>by BlackSync</small></b></div>
       <div class="vessel">${icon('stack-simple')}${select('vessel', executors, 'Active execution model', 'bare')}</div><span class="divider"></span><button class="reflex-link" data-tab="connections" data-destination="planner">${icon('lightning')}<span id="reflex-label"></span></button><span class="push"></span><button class="link float-launch" data-action="widget">${icon('cursor')} Command bar <kbd id="hotkey" aria-hidden="true">⌥ Space</kbd></button>${stop}
       <div class="voice-window-controls">
         <button type="button" data-action="minimize-voice">${icon('minus')}Minimize</button>

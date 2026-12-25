@@ -636,7 +636,7 @@ impl Run<'_> {
         if new_document.is_some() {
             ensure!(
                 self.origin == Origin::Local && self.literal_shortcut && navigation_first,
-                "Type the TextEdit request directly in Hover."
+                "Type the TextEdit request directly in Sparky."
             );
             if self.mode.drives_desktop() {
                 let dev = engine.device.clone();

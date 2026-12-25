@@ -1004,7 +1004,7 @@ impl Keys {
             n.to_owned()
         };
         vault::set(&key, s)
-            .map_err(|_| anyhow!("Your system credential store refused this change. Allow access for Hover, then try again"))?;
+            .map_err(|_| anyhow!("Your system credential store refused this change. Allow access for Sparky, then try again"))?;
         Self::for_prefs(true, p)
     }
 }

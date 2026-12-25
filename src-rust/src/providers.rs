@@ -490,7 +490,7 @@ fn cli_failure(out: &[u8], err: &[u8]) -> &'static str {
         "unknown feature",
         "unrecognized subcommand",
     ]) {
-        "This CLI version is missing a setting Hover needs. Update the CLI, then try again."
+        "This CLI version is missing a setting Sparky needs. Update the CLI, then try again."
     } else if has(&[
         "usage limit",
         "rate limit",

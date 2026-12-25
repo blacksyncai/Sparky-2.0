@@ -350,7 +350,7 @@ pub fn ordered_one_tab_removed_with_delays(
 /// Compute the wrap-around neighbor tab ID from a validated ordered strip.
 pub fn neighbor_tab(strip: &TabStrip, forward: bool) -> Result<u64> {
     let idx = strip.selected_index().context(
-        "Hover couldn’t verify the browser’s ordered tab strip and active tab. No input sent.",
+        "Sparky couldn’t verify the browser’s ordered tab strip and active tab. No input sent.",
     )?;
     ensure!(
         strip.tabs.len() > 1,
@@ -373,7 +373,7 @@ pub fn match_tab_title<'a>(
 ) -> Result<&'a TabInfo> {
     ensure!(
         strip.valid(),
-        "Hover couldn’t verify the browser’s ordered tab strip and active tab. No input sent."
+        "Sparky couldn’t verify the browser’s ordered tab strip and active tab. No input sent."
     );
     let q = query.trim().to_ascii_lowercase();
     ensure!(!q.is_empty(), "Name the tab you want to target.");
@@ -1007,7 +1007,7 @@ impl Run<'_> {
         if cmd.is_destructive() {
             ensure!(
                 self.origin != Origin::Mcp,
-                "Use Hover directly to close a browser tab."
+                "Use Sparky directly to close a browser tab."
             );
         }
         ensure!(
@@ -1158,12 +1158,12 @@ impl Run<'_> {
             ) {
                 return Ok(None);
             }
-            bail!("Hover couldn’t read the browser’s tab strip. No input sent.");
+            bail!("Sparky couldn’t read the browser’s tab strip. No input sent.");
         };
 
         ensure!(
             before.same_window(&window) && before.valid(),
-            "Hover couldn’t verify the browser’s ordered tab strip and active tab. No input sent."
+            "Sparky couldn’t verify the browser’s ordered tab strip and active tab. No input sent."
         );
 
         // Resolve MoveToDisplay destination up front so an invalid/disconnected display fails before input.

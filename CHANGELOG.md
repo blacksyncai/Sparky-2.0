@@ -7,6 +7,10 @@ All notable changes to Hover are documented here.
 ### Models
 - Mistral is a provider in **Connections > Execution**, with its own key (`MISTRAL_API_KEY` or the system credential store) and model list.
 
+### Branding
+- The app is now **Sparky by BlackSync**, with the BlackSync logo, an orange mini icon and a matching light and dark palette. Voice commands accept "Sparky" as well as "Hover".
+- Research exports save to `Downloads/Sparky`. The app identifier, data folder and saved keys are unchanged.
+
 ## [0.9.14] - 2026-12-25
 
 ### Browser tabs, side-by-side apps and multi-display targeting

@@ -12,6 +12,6 @@ export const tools = [
 export const missingToolReply = (name) => ({
   error:
     name === 'run_desktop_task' || name === 'inspect_screen'
-      ? 'No desktop result came back. Check the screen, Activity and Desktop setup in Hover before trying again.'
+      ? 'No desktop result came back. Check the screen, Activity and Desktop setup in Sparky before trying again.'
       : 'Tool stopped or unavailable',
 })

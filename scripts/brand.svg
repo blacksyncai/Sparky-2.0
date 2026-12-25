@@ -1,21 +1,11 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
   <defs>
-    <linearGradient id="porcelain" x1="0" y1="0" x2=".8" y2="1">
-      <stop stop-color="#ffffff"/><stop offset=".58" stop-color="#f3f9ff"/><stop offset="1" stop-color="#d4e5fc"/>
+    <linearGradient id="ember" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#D2522B"/><stop offset=".55" stop-color="#F97316"/><stop offset="1" stop-color="#F59E0B"/>
     </linearGradient>
-    <radialGradient id="lens" cx=".34" cy=".1" r=".9">
-      <stop stop-color="#bcfcff"/><stop offset=".39" stop-color="#4cd2fd"/><stop offset=".75" stop-color="#3199ef"/><stop offset="1" stop-color="#285fe0"/>
-    </radialGradient>
-    <linearGradient id="tip" x1=".1" y1=".1" x2=".9" y2=".9">
-      <stop stop-color="#102047"/><stop offset="1" stop-color="#184485"/>
-    </linearGradient>
-    <filter id="soft" x="-.5" y="-.5" width="2" height="2"><feGaussianBlur stdDeviation="22"/></filter>
-    <path id="halo" d="M512 172C579 172 639 210 664 257C728 258 796 325 790 407C864 474 852 595 776 649C768 742 682 786 609 778C539 843 428 828 375 760C279 759 225 667 235 597C167 524 184 418 252 373C269 291 323 244 389 246C419 195 466 172 512 172Z"/>
+    <filter id="soft" x="-.5" y="-.5" width="2" height="2"><feGaussianBlur stdDeviation="20"/></filter>
   </defs>
-  <rect x="85" y="100" width="854" height="854" rx="200" fill="#153259" opacity=".19" filter="url(#soft)"/>
-  <rect x="82" y="82" width="860" height="860" rx="204" fill="url(#porcelain)" stroke="#ffffff" stroke-width="10"/>
-  <use href="#halo" fill="#3973f4" opacity=".38" filter="url(#soft)" transform="translate(0 29)"/>
-  <use href="#halo" fill="url(#lens)" stroke="#a8eaff" stroke-width="10"/>
-  <circle cx="512" cy="510" r="237" fill="#1476e2" opacity=".18" filter="url(#soft)"/>
-  <path id="cursor" d="M350 397C339 364 366 338 399 352L684 467C721 481 720 519 683 535L578 578L535 683C519 720 481 721 467 684Z" fill="url(#tip)" stroke="#98e2ff" stroke-width="7" stroke-linejoin="round"/>
+  <rect x="85" y="100" width="854" height="854" rx="204" fill="#5a240a" opacity=".22" filter="url(#soft)"/>
+  <rect x="82" y="82" width="860" height="860" rx="215" fill="url(#ember)"/>
+  <path id="mark" transform="translate(82 82) scale(13.4375)" fill="#ffffff" d="M22 16h13c6.1 0 10 3.3 10 8.4 0 3.3-1.8 5.7-4.7 6.9 3.6 1 5.9 3.7 5.9 7.6 0 5.6-4.2 9.1-11 9.1H22V16zm12.2 12.6c2.6 0 4.2-1.3 4.2-3.5s-1.6-3.4-4.2-3.4h-5.4v6.9h5.4zm.7 13.3c2.8 0 4.5-1.4 4.5-3.8 0-2.3-1.7-3.7-4.5-3.7h-6.1v7.5h6.1z"/>
 </svg>

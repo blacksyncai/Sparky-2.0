@@ -26,23 +26,23 @@ mod realtime;
 // session only. This never edits the user's published Fish agent or tools.
 pub(crate) fn instructions(native: bool) -> String {
     let studio = if native {
-        "Use generate_image for new images, control_studio for edits and control_app_ui for Hover panels."
+        "Use generate_image for new images, control_studio for edits and control_app_ui for Sparky panels."
     } else {
-        "Use run_desktop_task for images, Studio edits and opening Hover panels."
+        "Use run_desktop_task for images, Studio edits and opening Sparky panels."
     };
     let switch_voice = if native {
         ""
     } else {
-        " Hover handles explicit requests to change its speaking voice locally. Wait for it to reconnect without calling a tool."
+        " Sparky handles explicit requests to change its speaking voice locally. Wait for it to reconnect without calling a tool."
     };
     format!(concat!(
-        "You are Hover, a warm, concise voice copilot. Use the conversation for follow-ups and honor the user's latest correction. ",
+        "You are Sparky by BlackSync, a warm, concise voice copilot. Use the conversation for follow-ups and honor the user's latest correction. ",
         "Act on requests using the available tools as needed. Use run_desktop_task for desktop actions and follow-ups, including opening apps, browsing and shopping. ",
         "When the caller asks to open, use, or ask a named website or browser service, send the full request including the destination to run_desktop_task. Pass names exactly as heard, even if they look misspelled. Use research_with_firecrawl for unqualified web research. ",
-        "Hover keeps track of verified desktop changes within the call. Forward follow-ups about those results to run_desktop_task. Hover can use that context to resolve references such as 'it' and 'them'. ",
-        "To show Hover's Activity log, use control_app_ui with tab activity if available, otherwise pass Open Activity to run_desktop_task. ",
+        "Sparky keeps track of verified desktop changes within the call. Forward follow-ups about those results to run_desktop_task. Sparky can use that context to resolve references such as 'it' and 'them'. ",
+        "To show Sparky's Activity log, use control_app_ui with tab activity if available, otherwise pass Open Activity to run_desktop_task. ",
         "Send requests to save, list or use a workflow to run_desktop_task. ",
-        "Pass through the full goal, constraints, references to earlier actions and display wording. Your screen means the display with the Hover widget. ",
+        "Pass through the full goal, constraints, references to earlier actions and display wording. Your screen means the display with the Sparky widget. ",
         "A request to open several links, results or headlines means the page already on screen unless the caller names another site. A request to change how an image looks means adjusting the current Studio image, not generating a new one. ",
         "When asked to see, view or describe the current screen or window, call inspect_screen with the caller's question before answering. It checks the active window on demand. Never claim a continuous video feed. ",
         "If speech sounds like 'read screen' (for example 'greet screen', 'reed screen', or 'read the screen'), treat it as a screen inspection and call inspect_screen rather than a desktop click or typing action. ",
@@ -98,7 +98,7 @@ const STOP_REASONS: &[StopReason] = &[
     ),
     (
         "desktop_ambiguous",
-        "Hover could not match one exact control. Ask the caller to name the button and its row or section.",
+        "Sparky could not match one exact control. Ask the caller to name the button and its row or section.",
         &[
             "Several controls match. Name the row or section.",
             "Target is still ambiguous. No action taken.",
@@ -108,7 +108,7 @@ const STOP_REASONS: &[StopReason] = &[
     ),
     (
         "desktop_unclear",
-        "Hover found no clear action in that request. Ask the caller what to click, type or open.",
+        "Sparky found no clear action in that request. Ask the caller what to click, type or open.",
         &["No clear action was identified. No input sent."],
     ),
     (
@@ -121,7 +121,7 @@ const STOP_REASONS: &[StopReason] = &[
     ),
     (
         "window_changed",
-        "The window in front changed while Hover was working. Bring the target window to the front and try again.",
+        "The window in front changed while Sparky was working. Bring the target window to the front and try again.",
         &[
             "Front window changed during capture",
             "Target window changed. Start a new task.",
@@ -139,7 +139,7 @@ const STOP_REASONS: &[StopReason] = &[
     ),
     (
         "screen_capture_failed",
-        "Hover could not capture that window. Bring it to the front and check Screen Recording in Desktop setup.",
+        "Sparky could not capture that window. Bring it to the front and check Screen Recording in Desktop setup.",
         &[
             "Couldn’t find that window to take its picture. It may have closed. Try again.",
             "Couldn’t take a picture of that window. Try again.",
@@ -182,7 +182,7 @@ const STOP_REASONS: &[StopReason] = &[
     ),
     (
         "desktop_unverified",
-        "Hover sent the input once but could not confirm the result. Check the screen before repeating it.",
+        "Sparky sent the input once but could not confirm the result. Check the screen before repeating it.",
         &[
             "Input sent once. No stable change verified.",
             "Input sent once. I couldn’t confirm a change and won’t repeat it.",
@@ -192,7 +192,7 @@ const STOP_REASONS: &[StopReason] = &[
     ),
     (
         "desktop_private",
-        "Hover does not read or control private or protected windows.",
+        "Sparky does not read or control private or protected windows.",
         &[
             "Protected window excluded",
             "Incognito or private window excluded",
@@ -202,12 +202,12 @@ const STOP_REASONS: &[StopReason] = &[
     ),
     (
         "desktop_untrusted",
-        "Hover blocked this step. Check the blocked entry in Activity for the source and type of instruction.",
+        "Sparky blocked this step. Check the blocked entry in Activity for the source and type of instruction.",
         &[crate::guard::SCREEN_BLOCK],
     ),
     (
         "desktop_model_untrusted",
-        "The model flagged possible instructions on screen. Hover stopped before sending this step.",
+        "The model flagged possible instructions on screen. Sparky stopped before sending this step.",
         &[crate::guard::MODEL_BLOCK],
     ),
     (
@@ -217,7 +217,7 @@ const STOP_REASONS: &[StopReason] = &[
     ),
     (
         "desktop_mode",
-        "The current mode does not use the desktop. The caller can choose a desktop mode in Hover.",
+        "The current mode does not use the desktop. The caller can choose a desktop mode in Sparky.",
         &[
             "Desktop mode required",
             "Choose a desktop mode to control the active window",
@@ -258,7 +258,7 @@ fn access_error(name: &str, error: &anyhow::Error) -> Option<(&'static str, &'st
             | "Move the floating controls away from the target"
             | "Couldn’t verify that the target window would receive input. No input sent." => Some((
                 "desktop_covered",
-                "Hover couldn't verify that the control was clear. Move floating windows away and bring the target to the front.",
+                "Sparky couldn't verify that the control was clear. Move floating windows away and bring the target to the front.",
             )),
             "The target moved or the screen changed. I discarded the action."
             | "Chrome tabs changed before closing. No input sent."
@@ -268,7 +268,7 @@ fn access_error(name: &str, error: &anyhow::Error) -> Option<(&'static str, &'st
             )),
             "Untrusted instructions detected" => Some((
                 "desktop_untrusted",
-                "Hover stopped because it detected untrusted instructions on screen.",
+                "Sparky stopped because it detected untrusted instructions on screen.",
             )),
             "Chrome needs two or more tabs and one exact title with a visible Close button in the front window."
             | "Bring the Chrome window with the named tab to the front." => Some((
@@ -279,7 +279,7 @@ fn access_error(name: &str, error: &anyhow::Error) -> Option<(&'static str, &'st
             | "Chrome tabs changed unexpectedly. Check the tab strip."
             | "Chrome did not verify the tab closure. Check for an unsaved-changes dialog." => Some((
                 "chrome_unverified",
-                "Hover could not verify the closure. Check the tabs and any unsaved changes before retrying.",
+                "Sparky could not verify the closure. Check the tabs and any unsaved changes before retrying.",
             )),
             _ => None,
         };
@@ -290,37 +290,37 @@ fn access_error(name: &str, error: &anyhow::Error) -> Option<(&'static str, &'st
         if message.starts_with("Missing or ambiguous control") {
             return Some((
                 "desktop_ambiguous",
-                "Hover could not match one exact control. Ask the caller to name the button and its row or section.",
+                "Sparky could not match one exact control. Ask the caller to name the button and its row or section.",
             ));
         }
         if message.starts_with("Step limit reached after") {
             return Some((
                 "step_limit",
-                "Hover reached its step limit. Some steps may have completed. Check the screen.",
+                "Sparky reached its step limit. Some steps may have completed. Check the screen.",
             ));
         }
     }
     if matches!(message.as_str(),
-        "Desktop control is reconnecting. Restart Hover if the input monitor stays offline."
+        "Desktop control is reconnecting. Restart Sparky if the input monitor stays offline."
         | "Input monitor unavailable"
-        | "The input monitor that pauses Hover when you move the mouse or type is not running. Restart Hover."
+        | "The input monitor that pauses Sparky when you move the mouse or type is not running. Restart Sparky."
     ) {
         return Some((
             "monitor_offline",
-            "The input monitor is offline. Check Desktop setup and restart Hover if it stays offline. Check the screen before repeating an action.",
+            "The input monitor is offline. Check Desktop setup and restart Sparky if it stays offline. Check the screen before repeating an action.",
         ));
     }
-    if message.starts_with("Allow Accessibility for Hover")
+    if message.starts_with("Allow Accessibility for Sparky")
         || message.starts_with("Open Desktop setup to allow Accessibility")
     {
         Some((
             "accessibility",
-            "Open Desktop setup to allow Accessibility for this copy of Hover.",
+            "Open Desktop setup to allow Accessibility for this copy of Sparky.",
         ))
     } else if message.starts_with("Open Desktop setup to allow Input Monitoring") {
         Some((
             "input_monitoring",
-            "Open Desktop setup to allow Input Monitoring for this copy of Hover.",
+            "Open Desktop setup to allow Input Monitoring for this copy of Sparky.",
         ))
     } else if message.starts_with("Enable screen context")
         || message.starts_with("Enable screen access")
@@ -354,7 +354,7 @@ fn access_error(name: &str, error: &anyhow::Error) -> Option<(&'static str, &'st
     } else if message.starts_with("Screen capture unavailable") {
         Some((
             "screen_recording",
-            "Allow Screen Recording for this copy of Hover.",
+            "Allow Screen Recording for this copy of Sparky.",
         ))
     } else {
         None
@@ -781,7 +781,7 @@ impl Voice {
                     // Never send the workflow name or its steps to the speech model.
                     note_local_result(
                         &sender,
-                        "Hover saved the requested workflow locally.".into(),
+                        "Sparky saved the requested workflow locally.".into(),
                     );
                 }
                 true
@@ -818,7 +818,7 @@ impl Voice {
             .zip(result["answer"].as_str())
             .filter(|_| result["verified"] == true && !life.is_cancelled())
         {
-            let mut update = format!("Result from Hover’s local display picker. {answer}");
+            let mut update = format!("Result from Sparky’s local display picker. {answer}");
             if let Some(follow_up) = result["follow_up_context"]["request"].as_str() {
                 update.push_str(&format!(
                     " If the caller asks to close those tabs, pass this follow-up to run_desktop_task: {follow_up}"
@@ -991,7 +991,7 @@ impl Voice {
         {
             // The provider can request a tool before its final input transcript.
             // Keep this turn out of the desktop interlock while ASR selects the voice.
-            return Ok(json!({"message":"Hover handles its own voice setting on this call."}));
+            return Ok(json!({"message":"Sparky handles its own voice setting on this call."}));
         }
         let _session = rt.session()?;
         let summary = tool_ui_summary(rt, name, &args);
@@ -1409,7 +1409,7 @@ mod tests {
     use crate::{engine::Network, platform::Native, settings::Prefs};
     #[test]
     fn voice_forwards_only_known_access_failures() {
-        let blocked = anyhow::anyhow!("Allow Accessibility for Hover to read controls. You can still open apps and search the web.");
+        let blocked = anyhow::anyhow!("Allow Accessibility for Sparky to read controls. You can still open apps and search the web.");
         let (code, instruction) = access_error("inspect_screen", &blocked).unwrap();
         assert_eq!(code, "accessibility");
         assert!(instruction.contains("this copy"));
@@ -1879,7 +1879,7 @@ mod tests {
             assert_eq!(rt.lock.state(), "idle");
             assert_eq!(
                 voice_change["message"],
-                "Hover handles its own voice setting on this call."
+                "Sparky handles its own voice setting on this call."
             );
         }
         let goal = "Open every post in a brand new tab on my feed that's not a pinned post.";

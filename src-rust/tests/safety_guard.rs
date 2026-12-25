@@ -595,7 +595,7 @@ async fn direct_scroll_works_on_dense_non_chrome_and_fails_closed_when_unsafe() 
     let card = card.expect("expected review card for incomplete scan");
     assert_eq!(
         card.reason,
-        "Hover read only part of this window. Check the action."
+        "Sparky read only part of this window. Check the action."
     );
     assert_eq!(dev.dispatches.load(SeqCst), 0);
     rt.respond(&card.nonce, false).unwrap();

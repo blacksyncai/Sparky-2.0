@@ -96,7 +96,7 @@ impl Run<'_> {
         if let Turn::Read(q) = turn {
             ensure!(
                 self.origin == Origin::Local && !q.is_empty(),
-                "Type Scroll and read followed by a colon and a question in Hover."
+                "Type Scroll and read followed by a colon and a question in Sparky."
             );
             c.p.validate()?;
         }

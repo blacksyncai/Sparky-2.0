@@ -93,7 +93,7 @@ impl Host {
         }
         if !opted_in() {
             return Some(
-                "To try the Hyprland preview, launch Hover with HOVER_HYPRLAND_CONTROL=1.",
+                "To try the Hyprland preview, launch Sparky with HOVER_HYPRLAND_CONTROL=1.",
             );
         }
         if !self.protocols.virtual_pointer || !self.protocols.virtual_keyboard {
@@ -105,7 +105,7 @@ impl Host {
             );
         }
         if !self.grim {
-            return Some("Install grim to let Hover see window pixels.");
+            return Some("Install grim to let Sparky see window pixels.");
         }
         None
     }
@@ -850,9 +850,9 @@ fn unreadable(f: &Frame) -> Option<&'static str> {
     if !f.restricted {
         None
     } else if f.source.contains("partial, restricted") {
-        Some("Hover could not finish reading this window, so it stopped. Try again once the window settles.")
+        Some("Sparky could not finish reading this window, so it stopped. Try again once the window settles.")
     } else if f.source.contains("unavailable, restricted") {
-        Some("This app is not sharing its controls with Hover, so Hover stopped. Check desktop accessibility, then restart the app.")
+        Some("This app is not sharing its controls with Sparky, so Sparky stopped. Check desktop accessibility, then restart the app.")
     } else {
         None
     }
@@ -984,7 +984,7 @@ impl DesktopDriver for Native {
                 }
                 Ok(())
             }
-            "capture" if !HOST.grim => bail!("Install grim to let Hover see window pixels."),
+            "capture" if !HOST.grim => bail!("Install grim to let Sparky see window pixels."),
             "capture" | "monitor" => Ok(()),
             "microphone" => bail!("Choose a microphone in your desktop's sound settings."),
             _ => bail!("Unknown permission"),
@@ -1455,7 +1455,7 @@ mod tests {
         tracker.expect_synthetic_key(100, false, now);
         assert!(
             !tracker.on_key_signal(false, Some(100), &lock),
-            "Hover's own synthetic keystroke paused the task"
+            "Sparky's own synthetic keystroke paused the task"
         );
         assert!(lock.live(ticket));
 
@@ -1484,7 +1484,7 @@ mod tests {
         tracker.cancel_synthetic_key(102);
         tracker.expect_synthetic_key(103, true, now);
         assert!(!tracker.on_key_signal(true, Some(103), &lock));
-        assert!(lock.live(ticket), "Hover's own Escape stopped the task");
+        assert!(lock.live(ticket), "Sparky's own Escape stopped the task");
         // A key whose stamp could not be read is never Hover's.
         assert!(tracker.on_key_signal(false, None, &lock));
         assert!(!lock.live(ticket));

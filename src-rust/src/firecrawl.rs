@@ -303,7 +303,7 @@ pub fn save_export(dir: &Path, name: &str, format: &str, bytes: &[u8]) -> Result
             .all(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric())),
         "Invalid filename"
     );
-    let target = dir.join("Hover");
+    let target = dir.join("Sparky");
     private_dir(&target)?;
     let file = target.join(format!(
         "{name}-{}-{}.{}",

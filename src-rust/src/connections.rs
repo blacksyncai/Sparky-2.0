@@ -24,7 +24,7 @@ pub(crate) fn needs(p: &Prefs, k: &Keys) -> String {
         if k.present(service) {
             String::new()
         } else if k.blocked(service) {
-            format!("Hover could not read the saved {name} key. Allow access in your system credential store, then press Refresh in Connections")
+            format!("Sparky could not read the saved {name} key. Allow access in your system credential store, then press Refresh in Connections")
         } else {
             let article = if matches!(name, "Google" | "Mistral") {
                 "a"
@@ -175,7 +175,7 @@ impl Connections {
             return None;
         }
         let message = format!(
-            "Hover now uses {}, because {} was not ready. You can change this in Connections.",
+            "Sparky now uses {}, because {} was not ready. You can change this in Connections.",
             next.executor(),
             now.executor()
         );

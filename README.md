@@ -1,3 +1,5 @@
+> **Sparky by BlackSync** is a BlackSync fork of [Hover](https://github.com/promptadvisers/hover) by Prompt Advisers, used under the MIT License. In this fork the app is named Sparky. The guide below still says Hover.
+
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/img/hover-dark.svg">

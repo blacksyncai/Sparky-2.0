@@ -117,7 +117,7 @@ pub fn run(args: &[String]) -> i32 {
         return 0;
     }
     let yes = |v: &Value| if v == true { "yes" } else { "no" };
-    line("Hover", report["version"].as_str().unwrap_or_default());
+    line("Sparky", report["version"].as_str().unwrap_or_default());
     line(
         "System",
         format!(

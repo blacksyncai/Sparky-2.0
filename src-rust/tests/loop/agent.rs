@@ -3892,7 +3892,7 @@ mod chrome_scroll {
                     if sensitive {
                         "Sensitive application"
                     } else {
-                        "Hover read only part of this window. Check the action."
+                        "Sparky read only part of this window. Check the action."
                     }
                 );
                 lab.rt.respond(&card.nonce, allow).unwrap();

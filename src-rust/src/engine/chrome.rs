@@ -142,7 +142,7 @@ impl Run<'_> {
     pub(super) async fn close_chrome_tab(&mut self, c: &Session<'_>, title: &str) -> Result<Value> {
         ensure!(
             self.origin != Origin::Mcp,
-            "Use Hover directly to close a named Chrome tab."
+            "Use Sparky directly to close a named Chrome tab."
         );
         ensure!(
             c.p.screen,

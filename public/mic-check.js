@@ -72,7 +72,7 @@ export class MicCheck {
       if (this.test !== test) return
       const denied = ['NotAllowedError', 'SecurityError'].includes(error.name)
       const missing = ['OverconstrainedError', 'NotFoundError', 'DevicesNotFoundError'].includes(error.name)
-      this.stop(denied ? 'Allow microphone access for Hover, then try again.' :
+      this.stop(denied ? 'Allow microphone access for Sparky, then try again.' :
         missing ? 'Microphone unavailable. Choose a different input.' :
           'Could not start the microphone. Check your sound settings.', denied)
     }

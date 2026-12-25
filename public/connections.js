@@ -39,18 +39,18 @@ ${sw('incognito_shield', 'Incognito shield', 'Avoid reading anything in Incognit
 ${sw('pixels', 'Include window images', 'Allow snapshots of the active window for tasks and screen questions. Hide private content first.')}
 ${sw('thumbnails', 'Save local previews', 'Keep small screenshots in your activity log. Exports include these images.')}
 </div>
-<div class="group"><h2>System permissions</h2><p class="hint" id="permissions-intro">Desktop control uses Accessibility and Input Monitoring. Hover notices most changes by itself. Images and voice are optional.</p>
-<div class="provider-line" id="repair-access" hidden><span><strong>Already enabled after an update?</strong><small>Remove the old Hover entry in System Settings, add this copy, then quit and reopen Hover. Or reset in Terminal: <code>tccutil reset Accessibility app.reflexdesk.desktop</code></small></span><div class="button-row"><button type="button" class="soft" data-action="reveal-app">Show Hover in Finder</button><button type="button" class="soft" data-action="quit">Quit Hover</button></div></div>
+<div class="group"><h2>System permissions</h2><p class="hint" id="permissions-intro">Desktop control uses Accessibility and Input Monitoring. Sparky notices most changes by itself. Images and voice are optional.</p>
+<div class="provider-line" id="repair-access" hidden><span><strong>Already enabled after an update?</strong><small>Remove the old Sparky entry in System Settings, add this copy, then quit and reopen Sparky. Or reset in Terminal: <code>tccutil reset Accessibility app.reflexdesk.desktop</code></small></span><div class="button-row"><button type="button" class="soft" data-action="reveal-app">Show Sparky in Finder</button><button type="button" class="soft" data-action="quit">Quit Sparky</button></div></div>
 <div class="provider-line" id="repair-source" hidden><span><strong>Running from source?</strong><small>Grant Accessibility, Input Monitoring, and Screen Recording to your terminal app, then quit and reopen it.</small></span></div>
 ${Object.entries(permissionNames)
   .map(
     ([kind, title]) =>
-      `<div class="provider-line"><span><strong>${title}</strong><small id="permission-${kind}">Checking</small></span>${kind === 'capture' ? '<button class="soft" type="button" data-action="quit" id="capture-restart" hidden>Quit Hover</button>' : ''}<button class="soft" data-permission="${kind}" type="button">Open settings ${icon('arrow-square-out')}</button></div>`,
+      `<div class="provider-line"><span><strong>${title}</strong><small id="permission-${kind}">Checking</small></span>${kind === 'capture' ? '<button class="soft" type="button" data-action="quit" id="capture-restart" hidden>Quit Sparky</button>' : ''}<button class="soft" data-permission="${kind}" type="button">Open settings ${icon('arrow-square-out')}</button></div>`,
   )
   .join('')}
 </div>`
 function form() {
-  return `${header('Connections', 'Choose what runs tasks, answers questions and searches the web.', `<div class="button-row"><button type="button" data-action="check-hover" class="soft">${icon('pulse')} Check Hover</button><button data-action="refresh" class="soft">${icon('arrow-clockwise')} Refresh</button></div>`)}
+  return `${header('Connections', 'Choose what runs tasks, answers questions and searches the web.', `<div class="button-row"><button type="button" data-action="check-hover" class="soft">${icon('pulse')} Check Sparky</button><button data-action="refresh" class="soft">${icon('arrow-clockwise')} Refresh</button></div>`)}
     <div class="config-tabs" aria-label="Connection settings" role="tablist">${Object.entries(sections)
       .map(
         ([name, label]) =>
@@ -113,7 +113,7 @@ function form() {
       ${bridgeForm()}
       ${phoneForm()}
       <div class="group"><h2>Appearance</h2><div class="field-grid"><label>Theme${select('theme', themes, 'Theme')}</label></div><p class="hint" id="theme-hint" hidden></p></div>
-      <div class="group"><h2>Local profile</h2><div class="field-grid">${field('display_name', 'Display name', 'Optional', 'maxlength="32"') + field('timezone', 'Time zone', 'local', 'maxlength="64"')}</div><p class="hint">Use local for the system time zone, or enter an IANA name such as Europe/London.</p></div><div class="group"><h2>Application</h2><div class="button-row"><button class="quiet" type="button" data-action="licenses">Interface licenses</button><button type="button" class="soft danger push" data-action="quit">Quit Hover</button></div></div>
+      <div class="group"><h2>Local profile</h2><div class="field-grid">${field('display_name', 'Display name', 'Optional', 'maxlength="32"') + field('timezone', 'Time zone', 'local', 'maxlength="64"')}</div><p class="hint">Use local for the system time zone, or enter an IANA name such as Europe/London.</p></div><div class="group"><h2>Application</h2><div class="button-row"><button class="quiet" type="button" data-action="licenses">Interface licenses</button><button type="button" class="soft danger push" data-action="quit">Quit Sparky</button></div></div>
     </div>
     </div><footer class="save-bar"><span class="hint" id="save-hint">Changes apply when you save.</span><div class="button-row"><button type="button" class="quiet" id="discard-settings" data-action="discard" hidden>Discard</button><button class="primary">Save settings ${icon('check')}</button></div></footer>
     </form>`
@@ -298,10 +298,10 @@ export function connections({ send, save, refresh, current, notify, protect }) {
     const hint = $('#theme-hint')
     hint.hidden = s.prefs.theme !== 'omarchy'
     hint.textContent = !omarchy
-      ? 'No readable Omarchy theme was found, so Hover matches the system.'
+      ? 'No readable Omarchy theme was found, so Sparky matches the system.'
       : omarchy.low_contrast
-        ? `${omarchy.name} is too low contrast for ${omarchy.low_contrast}, so Hover uses its built-in ${omarchy.dark ? 'dark' : 'light'} palette.`
-        : `Following ${omarchy.name}. Hover updates when you switch Omarchy themes.`
+        ? `${omarchy.name} is too low contrast for ${omarchy.low_contrast}, so Sparky uses its built-in ${omarchy.dark ? 'dark' : 'light'} palette.`
+        : `Following ${omarchy.name}. Sparky updates when you switch Omarchy themes.`
   }
   const render = (s = current(), force = false) => {
     if (!s?.prefs) return
@@ -325,13 +325,13 @@ export function connections({ send, save, refresh, current, notify, protect }) {
     const isMac = s.supports?.platform === 'macos' || !!s.can_reveal
     $('#permissions-intro').textContent = isWindows
       ? 'Desktop control is experimental on Windows. Accessibility and input hooks do not require separate Windows toggles. Microphone access is managed in Windows privacy settings.'
-      : 'Desktop control uses Accessibility and Input Monitoring. Hover notices most changes by itself. Images and voice are optional.'
+      : 'Desktop control uses Accessibility and Input Monitoring. Sparky notices most changes by itself. Images and voice are optional.'
     for (const name in permissionNames) {
       const btn = root.querySelector(`[data-permission="${name}"]`)
       if (isWindows && ['accessibility', 'monitor'].includes(name)) {
         $('#permission-' + name).textContent =
           name === 'monitor' && !s.permissions.monitor
-            ? 'Input listener offline. Restart Hover.'
+            ? 'Input listener offline. Restart Sparky.'
             : 'Managed by Windows'
         if (btn) btn.hidden = true
       } else if (isWindows && name === 'microphone') {
@@ -342,9 +342,9 @@ export function connections({ send, save, refresh, current, notify, protect }) {
         $('#permission-' + name).textContent = s.permissions[name]
           ? 'Available'
           : name === 'monitor' && s.permissions.monitor_allowed
-            ? 'Reconnecting. Quit and reopen Hover, or remove and re-add Hover in Input Monitoring.'
+            ? 'Reconnecting. Quit and reopen Sparky, or remove and re-add Sparky in Input Monitoring.'
             : name === 'capture' && isMac
-              ? 'Off. After you turn it on, quit and reopen Hover.'
+              ? 'Off. After you turn it on, quit and reopen Sparky.'
               : 'Off'
       }
     }
@@ -539,7 +539,7 @@ export function connections({ send, save, refresh, current, notify, protect }) {
     }
     const expected = current().settings_id
     const dialog = $('#dialog')
-    dialog.innerHTML = `<form id="credential"><h2>Local server key</h2><p class="hint">Test key sends the key to ${safe(current().prefs.local_url)} with redirects off. Only test a server you trust. Leave empty to use the saved or environment key. Test again after restarting Hover.</p><input type="password" autocomplete="off" maxlength="2048" placeholder="Paste key" aria-label="Local server key"><p class="dialog-detail" role="status"></p><div class="button-row"><button class="quiet danger" type="button" id="remove-key">Remove key</button><button type="button" class="soft push" id="cancel-key">Cancel</button><button class="primary">Test key</button></div></form>`
+    dialog.innerHTML = `<form id="credential"><h2>Local server key</h2><p class="hint">Test key sends the key to ${safe(current().prefs.local_url)} with redirects off. Only test a server you trust. Leave empty to use the saved or environment key. Test again after restarting Sparky.</p><input type="password" autocomplete="off" maxlength="2048" placeholder="Paste key" aria-label="Local server key"><p class="dialog-detail" role="status"></p><div class="button-row"><button class="quiet danger" type="button" id="remove-key">Remove key</button><button type="button" class="soft push" id="cancel-key">Cancel</button><button class="primary">Test key</button></div></form>`
     const update = (action, value = '') => send('local_key', { action, value, expected })
     credentialForm(
       (value) => update('test', value).then(() => 'Key tested for this session'),

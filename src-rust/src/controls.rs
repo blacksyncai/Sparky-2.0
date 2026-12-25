@@ -236,7 +236,7 @@ pub fn direct_shortcut(input: &str) -> Option<DirectShortcut> {
 /// spelling and case of the artwork prompt or headline.
 pub(crate) fn command(input: &str) -> &str {
     static LEAD: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)^(?:(?:yeah|yep|okay|ok|alright|hey hover|hover|great|now|actually|please|could you|can you|would you|go ahead and|go and)[,!.]?\s+){1,6}").unwrap()
+        Regex::new(r"(?i)^(?:(?:yeah|yep|okay|ok|alright|hey hover|hover|hey sparky|sparky|great|now|actually|please|could you|can you|would you|go ahead and|go and)[,!.]?\s+){1,6}").unwrap()
     });
     let raw = crate::utterance::lead(input)
         .trim_end_matches(['.', '!', '?'])
@@ -316,8 +316,8 @@ impl Control {
         static ACTIVITY: LazyLock<Regex> = LazyLock::new(|| {
             Regex::new(concat!(
                 r"^(?:open(?: up)?|show(?: me)?|go to|switch to) ",
-                r"(?:the |your )?(?:hover(?:['’]s)? )?activity",
-                r"(?: log)?(?: tab| panel)?(?: in hover)?$"
+                r"(?:the |your )?(?:(?:hover|sparky)(?:['’]s)? )?activity",
+                r"(?: log)?(?: tab| panel)?(?: in (?:hover|sparky))?$"
             ))
             .unwrap()
         });

@@ -49,7 +49,7 @@ static BROWSER: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b(?:in|using|with|on|via)\s+(?:the\s+)?(?:google\s+chrome|safari|chrome|edge|firefox|brave)\b").unwrap()
 });
 static START: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)^(?:(?:please|could you|can you|would you|sure|ok(?:ay)?|yeah|hey hover|go ahead|go|open(?: up)?|visit|find|look (?:up|for|at)|recommend|suggest|pick|choose|compare|search|shop|research|check out|show|me|for|on|over|to|at|in|and|from|onto|out|what(?:'s| is)|which|the|a|an|some|good|great|best|highly rated|top[- ]rated|top|solid|reliable|affordable|cheap|new|pair of|value|decent|really|quality)\b[\s,]*)+").unwrap()
+    Regex::new(r"(?i)^(?:(?:please|could you|can you|would you|sure|ok(?:ay)?|yeah|hey hover|hey sparky|go ahead|go|open(?: up)?|visit|find|look (?:up|for|at)|recommend|suggest|pick|choose|compare|search|shop|research|check out|show|me|for|on|over|to|at|in|and|from|onto|out|what(?:'s| is)|which|the|a|an|some|good|great|best|highly rated|top[- ]rated|top|solid|reliable|affordable|cheap|new|pair of|value|decent|really|quality)\b[\s,]*)+").unwrap()
 });
 static TAIL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)(?:\s+(?:at|on|in|for|from|via|to|off|please|online|site|the website|website|store|and|then|canada|right now))+$|\s+(?:(?:and\s+)?(?:then )?(?:open|read|check|show|compare|pick|choose|give|tell|look at)\b|with (?:good|great|the best|strong|at least \d+) reviews?\b|sorted by\b).*$").unwrap()

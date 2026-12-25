@@ -46,7 +46,7 @@ pub(crate) fn voice_request(text: &str) -> Option<&str> {
             r"(?i)^(?:(?:okay|please|(?:can|could|would) you)[, ]+)*(?:",
             r"(?:switch|change|set) (?:your |the )?(?:fish(?: audio)?(?:['’]s)? )?(?:speaking |output )?voices?(?: (?:back )?to (.{1,140}?))?|",
             r"(?:switch(?: back)? to|use|go back to) (my (?:cloned? voice|clone|own voice|voice)|(?:the|your) cloned? voice|(?:the|my) voice (?:that )?i(?:'ve| have)? cloned|(?:the |your )?(?:account default|default voice|original voice)))",
-            r"(?: as (?:your|the) default(?: voice)?)?(?: locally| in Hover| through Fish Audio)?[.!?]*$"
+            r"(?: as (?:your|the) default(?: voice)?)?(?: locally| in (?:Hover|Sparky)| through Fish Audio)?[.!?]*$"
         ))
         .unwrap()
     });

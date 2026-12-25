@@ -5,7 +5,7 @@ use super::hyprland::{Client, Monitor};
 fn widget(clients: &[Client], pid: u32) -> Option<&Client> {
     let mut found = clients.iter().filter(|c| {
         c.pid == i64::from(pid)
-            && c.title == "Hover widget"
+            && c.title == "Sparky widget"
             && c.id() != 0
             && c.mapped
             && !c.hidden
@@ -114,7 +114,7 @@ mod tests {
         Client {
             pid: 100,
             address: "0xabc".into(),
-            title: "Hover widget".into(),
+            title: "Sparky widget".into(),
             mapped: true,
             floating: true,
             at: [400., 60.],

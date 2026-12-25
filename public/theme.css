@@ -31,27 +31,27 @@
 :root {
   --theme-scheme: light;
   --theme-background: #ffffff;
-  --theme-foreground: #09101d;
+  --theme-foreground: #1c1512;
   --theme-shadow: #000000;
-  --theme-accent: #2468b5;
-  --theme-red: #b53226;
+  --theme-accent: #b03e17;
+  --theme-red: #b01f3f;
   --theme-green: #27836c;
   --theme-yellow: #e6c17c;
   --theme-orange: #f96b1a;
   --theme-magenta: #a78bfa;
-  --theme-cyan: #38bdf8;
+  --theme-cyan: #fbb35c;
 }
 :root[data-theme='dark'] {
   --theme-scheme: dark;
-  --theme-background: #0f1622;
-  --theme-foreground: #eef3fa;
-  --theme-accent: #6aa5ee;
-  --theme-red: #f0796d;
+  --theme-background: #17120f;
+  --theme-foreground: #f7f2ec;
+  --theme-accent: #f98a55;
+  --theme-red: #f5768a;
   --theme-green: #4cc3a0;
   --theme-yellow: #e9c47e;
   --theme-orange: #ff8b4d;
   --theme-magenta: #b7a1ff;
-  --theme-cyan: #5ccff8;
+  --theme-cyan: #fbbf77;
 }
 :root {
   font:

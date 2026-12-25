@@ -352,7 +352,7 @@ const widgetCheckButton = (text) =>
   /\b(?:accessibility|input monitor(?:ing)?|screen (?:access|recording|capture)|execution model|model timed out|voice setup timed out)\b/i.test(
     text,
   )
-    ? '<button type="button" class="soft" data-action="check-hover">Check Hover</button>'
+    ? '<button type="button" class="soft" data-action="check-hover">Check Sparky</button>'
     : ''
 function renderFeed() {
   if (!floating) return
@@ -400,7 +400,7 @@ function renderFeed() {
               : ''
           const hint = item.kind === 'error' ? desktopHint(item.text) : ''
           const speaker = item.speech
-            ? ` role="group" aria-label="${item.kind === 'user' ? 'Your voice' : 'Hover reply'}"`
+            ? ` role="group" aria-label="${item.kind === 'user' ? 'Your voice' : 'Sparky reply'}"`
             : ''
           let text
           if (item.kind === 'assistant') {
@@ -502,7 +502,7 @@ function speechInFeed(event) {
 }
 const desktopReady = () => desktopAccess(state.permissions).ready
 const revealButton =
-  '<button type="button" class="soft" data-action="reveal-app" title="Select the running copy in Finder">Show Hover</button>'
+  '<button type="button" class="soft" data-action="reveal-app" title="Select the running copy in Finder">Show Sparky</button>'
 function permissionButtons(steps) {
   return steps
     .map(
@@ -554,7 +554,7 @@ function renderAccess(errorText = '') {
     : keychainWait
       ? 'Waiting for system credential store access. Check for a macOS Keychain prompt behind other windows.'
       : needsModel ? state.needs : prompt.hint
-  const quitBtn = '<button type="button" class="soft" data-action="quit">Quit Hover</button>'
+  const quitBtn = '<button type="button" class="soft" data-action="quit">Quit Sparky</button>'
   const buttons = locked
     ? '<button type="button" class="primary" data-action="end-for-setup">End call and set up</button>'
     : keychainWait
@@ -891,7 +891,7 @@ const focusChoice = (selector) =>
   waylandSelects ? waylandSelects.focus(selector) : $(selector)?.focus({ preventScroll: true })
 function renderSettings(data) {
   if (main && data.settings_recovery && !state?.settings_recovery)
-    notify('Saved settings could not be read. Device only is on. Review Connections before saving. Hover will back up the original file.', true)
+    notify('Saved settings could not be read. Device only is on. Review Connections before saving. Sparky will back up the original file.', true)
   const waitingForGrant = floating && widgetView === 'setup' && state && (!desktopReady() || !!state.needs)
   if (data.mode && data.mode !== 'dry_run' && pendingPreview) {
     pendingPreview = null
@@ -948,7 +948,7 @@ function renderSettings(data) {
     const activeShortcut = state.shortcut
       ? state.shortcut.replace('Alt+', navigator.platform.includes('Mac') ? 'Option+' : 'Alt+')
       : 'the menu bar icon'
-    notify('Default shortcut is used by another app. Use ' + activeShortcut + ' to open Hover.')
+    notify('Default shortcut is used by another app. Use ' + activeShortcut + ' to open Sparky.')
   }
 }
 async function refresh() {
