@@ -115,6 +115,28 @@ pub fn same_control(label: &str, rect: Rect, name: &str, at: Rect) -> bool {
         && near(rect.h, at.h)
 }
 
+/// Only the Notepad editor reported in #33. A writable document alone
+/// does not identify a safe typing destination.
+pub fn notepad_editor(
+    app: &str,
+    pid: u32,
+    owner: i32,
+    class: &str,
+    read_only: Option<bool>,
+) -> bool {
+    app.eq_ignore_ascii_case("notepad.exe")
+        && pid != 0
+        && u32::try_from(owner) == Ok(pid)
+        && class == "RichEditD2DPT"
+        && read_only == Some(false)
+}
+
+/// Start with an empty document. If focus moves or another writer changes
+/// the contents, the next check must stop the remaining keystrokes.
+pub fn matches_typed_prefix(value: &[u16], text: &str, sent: usize) -> bool {
+    value.len() == sent && value.iter().copied().eq(text.encode_utf16().take(sent))
+}
+
 /// `MOUSEEVENTF` down and up flags for the button that clicks. Input is sent
 /// as a physical button, so a swapped mouse clicks with the right one.
 pub fn primary_button(swapped: bool) -> (u32, u32) {

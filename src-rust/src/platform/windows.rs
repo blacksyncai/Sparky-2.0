@@ -309,6 +309,35 @@ fn first_look(id: u32) -> bool {
     }
     new
 }
+// Query only a foreground Notepad document. Missing properties are a refusal.
+// Never use the document value as the target label or as model context.
+unsafe fn notepad_value(
+    win: &WindowInfo,
+    e: &IUIAutomationElement,
+) -> Option<::windows::core::BSTR> {
+    if !win.app.eq_ignore_ascii_case("notepad.exe")
+        || e.CurrentControlType().ok()? != UIA_DocumentControlTypeId
+        || e.CurrentIsPassword().ok()?.as_bool()
+        || !e.CurrentIsEnabled().ok()?.as_bool()
+        || e.CurrentIsOffscreen().ok()?.as_bool()
+    {
+        return None;
+    }
+    let field = e
+        .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+        .ok()?;
+    if !rules::notepad_editor(
+        &win.app,
+        win.pid,
+        e.CurrentProcessId().ok()?,
+        &e.CurrentClassName().ok()?.to_string(),
+        field.CurrentIsReadOnly().ok().map(|v| v.as_bool()),
+    ) {
+        return None;
+    }
+    field.CurrentValue().ok()
+}
+
 unsafe fn scan_once(win: &WindowInfo) -> Result<Frame> {
     let _init = Apartment::open()?;
     let now = Instant::now();
@@ -384,6 +413,20 @@ unsafe fn scan_once(win: &WindowInfo) -> Result<Frame> {
                 }
             }
         }
+        let mut blank_editor = false;
+        if kind == UIA_DocumentControlTypeId
+            && b.valid()
+            && win.bounds.contains(b.center())
+            && !offscreen[i]
+        {
+            if let Some(value) = notepad_value(win, e) {
+                blank_editor = value.is_empty();
+                // Only keep a bounded local value for redaction and change detection.
+                f.field_values
+                    .push(String::from_utf16_lossy(&value[..value.len().min(1600)]));
+            }
+        }
+        let edit = edit || blank_editor;
         let interactive = edit
             || [
                 UIA_ButtonControlTypeId,
@@ -404,7 +447,9 @@ unsafe fn scan_once(win: &WindowInfo) -> Result<Frame> {
             && e.CachedIsEnabled().is_ok_and(|b| b.as_bool())
             && !offscreen[i]
         {
-            let role = if edit {
+            let role = if blank_editor {
+                "notepad-editor"
+            } else if edit {
                 "textbox"
             } else if kind == UIA_HyperlinkControlTypeId {
                 "link"
@@ -1124,11 +1169,25 @@ impl DesktopDriver for Native {
                 thread::sleep(Duration::from_millis(45));
                 check()?;
                 let _com = unsafe { Apartment::open()? };
-                let validate_field = || -> Result<()> {
+                let validate_field = |sent: usize| -> Result<()> {
                     unsafe {
                         let api: IUIAutomation =
                             CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
                         let focused = api.GetFocusedElement()?;
+                        if a.target.role == "notepad-editor" {
+                            let value =
+                                notepad_value(w, &focused).context("Notepad editor unavailable")?;
+                            ensure!(
+                                rules::same_control(
+                                    &a.target.label,
+                                    a.target.rect,
+                                    &short(&focused.CurrentName()?.to_string(), 420),
+                                    rect(focused.CurrentBoundingRectangle()?)
+                                ) && rules::matches_typed_prefix(&value, text, sent),
+                                "Notepad editor or contents changed"
+                            );
+                            return Ok(());
+                        }
                         ensure!(
                             [UIA_EditControlTypeId, UIA_ComboBoxControlTypeId]
                                 .contains(&focused.CurrentControlType()?)
@@ -1146,21 +1205,23 @@ impl DesktopDriver for Native {
                     Duration::from_millis(40),
                     || match check() {
                         Err(e) => Some(Err(e)),
-                        Ok(()) => validate_field().ok().map(Ok),
+                        Ok(()) => validate_field(0).ok().map(Ok),
                     },
                 );
-                ready.unwrap_or_else(&validate_field)?;
+                ready.unwrap_or_else(|| validate_field(0))?;
                 for (i, c) in text.encode_utf16().enumerate() {
                     check()?;
                     if i > 0 && i % 16 == 0 {
-                        validate_field()?;
+                        validate_field(i)?;
+                        check()?;
                     }
                     send(&[key(VIRTUAL_KEY(0), c, false), key(VIRTUAL_KEY(0), c, true)])?;
                 }
                 if *submit {
                     thread::sleep(Duration::from_millis(35));
                     check()?;
-                    validate_field()?;
+                    validate_field(text.encode_utf16().count())?;
+                    check()?;
                     send(&[key(VK_RETURN, 0, false), key(VK_RETURN, 0, true)])?;
                 }
             }

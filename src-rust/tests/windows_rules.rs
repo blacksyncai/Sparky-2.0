@@ -236,3 +236,31 @@ fn a_recognized_app_is_found_by_its_start_menu_name() {
     assert_eq!(programs("teams.exe"), ["ms-teams.exe", "teams.exe"]);
     assert_eq!(programs("slack.exe"), ["slack.exe"]);
 }
+
+#[test]
+fn only_a_writable_notepad_document_in_the_same_process_qualifies() {
+    let class = "RichEditD2DPT";
+    let allowed = notepad_editor;
+    assert!(allowed("Notepad.exe", 27, 27, class, Some(false)));
+    for app in ["chrome.exe", "msedge.exe", "word.exe", "Notepad.exe.fake"] {
+        assert!(!allowed(app, 27, 27, class, Some(false)));
+    }
+    for flag in [None, Some(true)] {
+        assert!(!allowed("Notepad.exe", 27, 27, class, flag));
+    }
+    assert!(!allowed("Notepad.exe", 27, 28, class, Some(false)));
+    assert!(!allowed("Notepad.exe", 0, 0, class, Some(false)));
+    assert!(!allowed("Notepad.exe", 27, 27, "Edit", Some(false)));
+}
+
+#[test]
+fn a_notepad_document_must_start_blank_and_still_match_what_was_typed() {
+    let units = |s: &str| s.encode_utf16().collect::<Vec<_>>();
+    assert!(matches_typed_prefix(&[], "hello", 0));
+    assert!(!matches_typed_prefix(&units(" "), "hello", 0));
+    assert!(!matches_typed_prefix(&units("draft"), "hello", 0));
+    assert!(matches_typed_prefix(&units("hel"), "hello", 3));
+    assert!(!matches_typed_prefix(&units("hey"), "hello", 3));
+    assert!(!matches_typed_prefix(&units("he"), "hello", 3));
+    assert!(matches_typed_prefix(&units("👋"), "👋 hi", 2));
+}
