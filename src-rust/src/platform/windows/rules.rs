@@ -163,6 +163,9 @@ pub fn matches_typed_delta(
     if sent == 0 {
         return (value == initial).then_some(DeltaMatch::Unchanged);
     }
+    if initial.is_empty() && locked_offset.is_none_or(|k| k == 0) {
+        return matches_typed_prefix(value, text, sent).then_some(DeltaMatch::At(0));
+    }
     let inserted: Vec<u16> = text.encode_utf16().take(sent).collect();
     if inserted.len() != sent || value.len() != initial.len() + sent {
         return None;
