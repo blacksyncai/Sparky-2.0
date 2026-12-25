@@ -220,3 +220,64 @@ pub fn shortcut(roots: &[PathBuf], exe: &str) -> Option<PathBuf> {
         .iter()
         .find_map(|name| roots.iter().find_map(|root| find(root, name, 2)))
 }
+
+/// Stable non-zero 64-bit identity derived from a Windows UIA `RuntimeId`.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn runtime_id_hash(runtime_id: &[i32]) -> u64 {
+    use sha2::{Digest, Sha256};
+    if runtime_id.is_empty() {
+        return 0;
+    }
+    let mut h = Sha256::new();
+    for &part in runtime_id {
+        h.update(part.to_le_bytes());
+    }
+    let digest = h.finalize();
+    let val = u64::from_le_bytes(digest[..8].try_into().unwrap());
+    if val == 0 {
+        1
+    } else {
+        val
+    }
+}
+
+/// Choose the display with the largest intersection area for `window`.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn display_for_rect(window: Rect, screens: &[(u32, Rect)]) -> Option<u32> {
+    if !window.valid() {
+        return None;
+    }
+    let mut best = None;
+    let mut largest = 0.0_f64;
+    for &(id, screen) in screens {
+        if !screen.valid() {
+            continue;
+        }
+        let left = window.x.max(screen.x);
+        let top = window.y.max(screen.y);
+        let right = (window.x + window.w).min(screen.x + screen.w);
+        let bottom = (window.y + window.h).min(screen.y + screen.h);
+        if right > left && bottom > top {
+            let area = (right - left) * (bottom - top);
+            if area > largest {
+                largest = area;
+                best = Some(id);
+            }
+        }
+    }
+    best
+}
+
+/// Number of `Ctrl+Shift+PageUp` (negative) or `Ctrl+Shift+PageDown` (positive)
+/// steps needed to move a tab from `from_index` to `to_index`.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn tab_move_steps(from_index: usize, to_index: usize, len: usize) -> Option<(bool, usize)> {
+    if len < 2 || from_index >= len || to_index >= len || from_index == to_index {
+        return None;
+    }
+    if to_index > from_index {
+        Some((true, to_index - from_index))
+    } else {
+        Some((false, from_index - to_index))
+    }
+}

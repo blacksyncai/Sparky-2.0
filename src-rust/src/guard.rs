@@ -682,7 +682,15 @@ fn assess(
                 || (crate::navigation::is_browser(&f.window.app)
                     && matches!(
                         key.as_str(),
-                        "address_bar" | "new_tab" | "back" | "forward" | "reload"
+                        "address_bar"
+                            | "new_tab"
+                            | "next_tab"
+                            | "previous_tab"
+                            | "move_tab_left"
+                            | "move_tab_right"
+                            | "back"
+                            | "forward"
+                            | "reload"
                     )) =>
         {
             Allow

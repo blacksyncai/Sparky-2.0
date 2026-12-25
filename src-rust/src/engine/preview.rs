@@ -131,6 +131,12 @@ pub fn preview(request: &str, context: Context) -> Preview {
     if displays::is_window_procedure(goal) {
         return fixed("window.procedure", crate::controls::command(goal));
     }
+    if let Some(cmd) = tabs::parse(goal) {
+        return Preview {
+            reads_screen: true,
+            ..fixed(cmd.route_name(), "")
+        };
+    }
     if crate::controls::direct_shortcut(goal).is_some() {
         return fixed("shortcut", crate::controls::command(goal));
     }

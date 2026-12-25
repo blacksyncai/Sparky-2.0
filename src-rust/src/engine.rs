@@ -48,7 +48,7 @@ mod chrome;
 mod codex_thread;
 mod discovery;
 pub(crate) use discovery::deep_research_topic;
-mod displays;
+pub mod displays;
 mod grok;
 mod launch;
 #[cfg(target_os = "macos")]
@@ -59,6 +59,7 @@ mod ranking;
 #[cfg(feature = "desktop")]
 mod retail;
 mod shopping;
+pub mod tabs;
 
 pub(crate) fn is_browser_link_batch(goal: &str) -> bool {
     post_tabs::requested(goal).is_some()
@@ -2516,11 +2517,13 @@ impl Runtime {
         // console in front while a screen command waits for the router.
         let mut navigation = None;
         let mut ordered = None;
+        let tab_cmd_present = direct.is_none() && tabs::parse(goal).is_some();
         if !page_scroll
             && !workflow_control
             && direct.is_none()
             && post_tabs.is_none()
             && chrome_tab.is_none()
+            && !tab_cmd_present
             && close_tabs.is_none()
             && !unresolved_close
             && !x_search
@@ -2568,6 +2571,7 @@ impl Runtime {
                 || grok_prompt.is_some()
                 || post_tabs.is_some()
                 || chrome_tab.is_some()
+                || tab_cmd_present
                 || close_tabs.is_some()
                 || navigation.is_some()
                 || ordered.is_some()
@@ -3253,6 +3257,11 @@ impl Run<'_> {
         if self.origin != Origin::Mcp {
             if let Some(scope) = post_tabs {
                 if let Some(result) = self.open_post_tabs(c, scope).await? {
+                    return Ok(result);
+                }
+            }
+            if let Some(tab_cmd) = tabs::parse(goal) {
+                if let Some(result) = self.browser_tab_command(c, goal, tab_cmd).await? {
                     return Ok(result);
                 }
             }
