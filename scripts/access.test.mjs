@@ -112,6 +112,9 @@ test('Safety stop hints match local diagnostic suffixes while rejecting arbitrar
     /assistant sidebar/,
   )
   assert.match(desktopHint(readBrowser + ' Checked Google Chrome.'), /Browser Guard/)
+  assert.match(desktopHint(readBlock + ' (Screen text, instruction override).'), /Open Activity/)
+  assert.equal(safetyStopMessage(readBlock + ' (Screen text, instruction override).'), true)
+  assert.equal(desktopHint(readBlock + ' (Arbitrary source, anything).'), '')
   assert.equal(desktopHint(readBlock + ' <script>alert(1)</script>'), '')
   assert.equal(desktopHint(readBlock + ' arbitrary untrusted suffix'), '')
   assert.equal(safetyStopMessage(readBlock), true)

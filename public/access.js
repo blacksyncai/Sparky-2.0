@@ -61,7 +61,7 @@ export function accessPrompt(state, issue = '', setup = false) {
 }
 
 const LOCAL_CHECKED =
-  / Checked [A-Za-z0-9 ._+&-]{1,80}(?: \((?:Window title|Control label or context|Screen text|Combined window text|Browser Guard), [a-z -]{1,60}\))?\.$/
+  /(?: Checked [A-Za-z0-9 ._+&-]{1,80}(?: \((?:Window title|Control label or context|Screen text|Combined window text|Browser Guard), [a-z -]{1,60}\))?| \((?:Window title|Control label or context|Screen text|Combined window text|Browser Guard), [a-z -]{1,60}\))\.$/
 
 const SAFETY_STOP_MESSAGES = new Set([
   'Screen reading stopped before model access. A local check flagged possible untrusted instructions.',
