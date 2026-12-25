@@ -2,7 +2,7 @@
 
 All notable changes to Hover are documented here.
 
-## [Unreleased]
+## [0.9.14] - 2026-12-25
 
 ### Browser tabs, side-by-side apps and multi-display targeting
 - Replaced unordered Chrome tab-count checks with ordered tab-strip identity verification (`tab_closed_exact`, `tab_selected_exact`, `tab_moved_exact`, `tab_added_exact`). Closing or switching a tab now verifies the exact intended tab ID and strip order twice before reporting success.
