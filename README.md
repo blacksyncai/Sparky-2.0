@@ -42,11 +42,18 @@ Hover finds the button, checks the action and shows you what changed.</p>
 
 Hover is an [open-source](LICENSE) assistant that floats above your apps. Use it to open tabs, click controls, type, research a topic or make an image. You can use an existing subscription, connect an API or run a model on your computer.
 
-**New in [0.9.4](CHANGELOG.md#094---2026-12-22)** · Ordinary requests such as “Can you close this tab?” now act on the desktop instead of only getting an answer. Hover recovers when a page changes, says why it stopped, and picks up again when you say “try again”.
+**Before you start:** **macOS 14 or later** is the primary tested platform for desktop control. **Windows 10 and 11** are experimental (unsigned installers, limited typing, no tab batches or window tiling yet). **Linux** is an opt-in Hyprland preview. Every cloud model, voice call, image generation, and Firecrawl research feature uses your own subscription, API key, or local server. [Full platform status](#status-at-a-glance) · [What the video demos used](#the-video-and-this-repo).
 
-## Quick start
+## Quick start (5-minute first-success path)
 
-**Start on macOS 14 or later** for desktop control. Windows is experimental. On Linux, [opt into the Hyprland preview](docs/LINUX.md#setup-on-hyprland) with `HOVER_HYPRLAND_CONTROL=1 npm run dev`. [Compare platforms](#status-at-a-glance).
+Follow these four steps in order so you confirm permissions and your model before trying multi-step tasks:
+
+1. **[Install Hover](#1-install-hover)** for Mac (signed and notarized) or Windows (experimental).
+2. **[Connect one model](#2-pick-one-connection)** in **Console > Connections > Execution** (ChatGPT via Codex CLI, Claude via Claude Code, an API key, or local Ollama/LM Studio).
+3. **[Run Check Hover](#check-hover)** (`Connections > Check Hover`) to verify Accessibility, Input Monitoring, microphone, text reply, and (optional) image understanding.
+4. **[Run 3 test commands](#3-open-the-command-bar)** in Safety mode: `Open Notes`, then `Read screen`, then `Scroll down` on a regular page.
+
+On Linux, [opt into the Hyprland preview](docs/LINUX.md#setup-on-hyprland) with `HOVER_HYPRLAND_CONTROL=1 npm run dev`. [Compare platforms](#status-at-a-glance).
 
 ### 1. Install Hover
 
@@ -126,7 +133,10 @@ To click or type in other apps on macOS, open **Desktop setup** from the mode me
 
 **Chrome asks for approval on every scroll?** On Mac, check **Connections > Check Hover > Desktop control**. If it says **Accessibility available**, leave that permission alone. Bring Chrome forward and type **Scroll down** in Hover. Safety can handle a full list of controls locally when the window scan finished. If the card says **Hover read only part of this window**, wait for the page to settle and try again. **Approve once** covers just that scroll. Sensitive windows and connected clients have separate review rules. [Test details V32](docs/VERIFICATION.md#records)
 
-**Reading a longer page in Chrome on Mac** · [Test details](docs/VERIFICATION.md#records) `V33`
+<details>
+<summary>Reading longer pages in Chrome on Mac (scroll commands and two-view reading)</summary>
+
+[Test details](docs/VERIFICATION.md#records) `V33`
 
 | With Chrome in front | What Hover does |
 | --- | --- |
@@ -136,9 +146,6 @@ To click or type in other apps on macOS, open **Desktop setup** from the mode me
 | Type **Scroll and read: Which headlines are visible?** in Hover | Reads the current view, scrolls once, then asks your execution model about both views using redacted text only. This requires screen sharing and desktop control. |
 
 An ordinary screen question reads one view without moving the page. Switching to YOLO changes approvals, not how much the model sees. Two views can overlap or miss rows. For a complete count, use the page’s filter and look for an explicit results total. If Hover can’t match the window and page address across the two reads, it withholds both views from the model.
-
-<details>
-<summary>See a scroll approval for an incomplete window scan</summary>
 
 ![Hover asks to scroll six lines in Chrome because it could read only part of the window.](docs/img/scroll-review.png)
 
@@ -486,13 +493,19 @@ Delete the app, then remove what it stored.
 
 ## Trouble?
 
-- **The Mac command bar hasn’t appeared after launch.** A Keychain prompt may be behind another window. Check which app and item the prompt names before deciding whether to grant access. Hover reads saved keys before showing the bar.
-- **"Set up a model" will not go away.** Run `cargo run --manifest-path src-rust/Cargo.toml --bin reflexdesk -- doctor` from the repository root. It lists the tools, keys and local servers Hover can see.
-- **Hover will not click on macOS.** Check [macOS permissions](#3-open-the-command-bar), then Desktop setup. After a rebuild without a stable signature, remove the old entry in System Settings and add the new one.
+- **Hover shows "Waiting for keychain" or the bar pauses at launch.** A macOS Keychain prompt may be behind another window. Check which app and item the prompt names before deciding whether to grant access. Hover waits before sending model or voice requests until Keychain answers.
+- **Hover will not click or stays on "Reconnecting input" after a macOS update.** macOS can keep stale TCC entries after replacing an app. Open **Connections > Desktop access**, click **Show Hover in Finder**, remove the old Hover entry from Accessibility and Input Monitoring in System Settings, add the running copy, then quit and reopen Hover. You can also reset macOS permissions in Terminal with `tccutil reset Accessibility app.reflexdesk.desktop` and `tccutil reset ListenEvent app.reflexdesk.desktop`. For Screen Recording, always quit and reopen Hover after toggling it on.
+- **The floating bar disappeared or opened on another monitor.** Click Hover's menu bar or tray icon, right-click it and choose **Show controls** or **Reset bar position**, or press your global shortcut (`Option+Space` on Mac, `Ctrl+Alt+Space` on Windows). If another launcher owns `Option+Space`, Hover falls back to `Option+Shift+Space` or the menu bar icon (or set `HOVER_SHORTCUT`).
+- **"Remote models cannot target loopback" when setting up Ollama.** Pick **Connections > Execution > Local model > Ollama**, click **List models**, select an installed 7B+ model (not the `qwen3:0.6b` smoke-test default), click **Test**, and if you see **Undo Compatible API edits**, click it before **Save settings**.
+- **HTTP 401 with OpenAI or Anthropic.** A ChatGPT subscription (Codex CLI) and an OpenAI API key are separate credentials. A Claude subscription (Claude Code) and an Anthropic API key are separate credentials. Choose the subscription CLI in **Connections > Execution** or update the API key in **Connections > API keys**.
+- **"Set up a model" will not go away.** Open **Connections > Check Hover** and click **Test text** to see whether the CLI is signed out, Ollama is stopped, or the selected model is not installed. From source, you can also run `cargo run --manifest-path src-rust/Cargo.toml --bin reflexdesk -- doctor`.
+- **"Untrusted instructions detected" or "Screen reading stopped before model access."** Click **Open Activity** (or type `Open Activity`) to inspect which app and local category triggered the stop. In VS Code, hide the assistant sidebar and switch away from the chat editor for a full screen read. Keep safety checks on.
+- **Side-by-side windows or multiple monitors.** Bring the intended window (such as Chrome) to the front before asking Hover to act on it, or ask `What apps are on each display?` first.
+- **Voice misheard a command (for example "greet screen" instead of "read screen").** Check the Voice tool calls panel or transcript to see what Hover heard, and verify mic gain in **Connections > Voice > Test mic** (enable **Direct input** for quiet audio interfaces).
+- **Screen reading is off during a voice call.** End the call, enable **Read the active window** under **Connections > Desktop access**, click **Save settings**, and start a new call.
 - **A control appears covered.** Move floating windows off the control and bring the target window to the front. Hover checks whether the intended window can receive input. If the target changes, wait for it to settle.
-- **The mic works but the call stays on Starting.** A local mic test only checks audio input. If a voice connection times out, try [Hover 0.9.3 or later](https://github.com/promptadvisers/hover/releases/latest). It can try IPv4 while an IPv6 connection is still waiting, or vice versa.
-- **The shortcut does nothing.** Another launcher owns it. Set `HOVER_SHORTCUT`, or click the menu bar or tray icon.
-- **A local model fails with a screenshot.** Text-only models reject images. Hover retries without the picture. Turn off screenshot sharing in Connections to skip the retry.
+- **The mic works but the call stays on Starting.** A local mic test only checks audio input. If a voice connection times out, check your internet connection, voice API key, and make sure you are on [Hover 0.9.3 or later](https://github.com/promptadvisers/hover/releases/latest) for IPv4/IPv6 fallback.
+- **A local model fails with a screenshot.** Text-only models reject images. Hover retries without the picture. Turn off **Include window images** in **Connections > Desktop access** to skip the retry.
 - **Research says to connect Firecrawl.** Research needs `FIRECRAWL_API_KEY`. Everything else works without it.
 
 ## Contributing and license

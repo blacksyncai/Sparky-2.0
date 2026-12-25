@@ -38,10 +38,14 @@ bool rd_widget_can_hide(void *handle) {
     });
     return result;
 }
-void rd_reveal_widget(void *handle) {
+void rd_reveal_widget(void *handle, bool focus) {
     NSWindow *window = (__bridge NSWindow *)handle;
     onMain(^{
         configureWidget(window);
+        if (focus) {
+            [NSApp activate];
+            [window makeKeyAndOrderFront:nil];
+        }
         [window orderFrontRegardless];
     });
 }
@@ -126,11 +130,21 @@ void rd_widget_layout(void *handle, double width, double height, bool anchor, bo
         }
         BOOL usePin = NO;
         if (pinned) {
-            for (NSScreen *candidate in NSScreen.screens) {
-                if (NSPointInRect(NSMakePoint(savedX,savedY-1),candidate.frame)) {
-                    screen=candidate;
-                    usePin=YES;
-                    break;
+            NSPoint pinPoint = NSMakePoint(savedX, savedY - 1);
+            if (anchor) {
+                // On explicit summon, reuse the saved pin only if it sits on
+                // the cursor's current display; otherwise anchor where the user is.
+                if (NSPointInRect(pinPoint, screen.visibleFrame)) {
+                    usePin = YES;
+                }
+            } else {
+                for (NSScreen *candidate in NSScreen.screens) {
+                    if (NSPointInRect(pinPoint, candidate.visibleFrame) ||
+                        NSPointInRect(pinPoint, candidate.frame)) {
+                        screen = candidate;
+                        usePin = YES;
+                        break;
+                    }
                 }
             }
         }
