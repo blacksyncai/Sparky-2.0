@@ -444,7 +444,9 @@ async fn ollama_checks_ignore_an_unsaved_remote_address_but_save_still_validates
         assert_eq!(host.count(), before + 2);
     }
     let requests = host.log.requests.lock().unwrap().clone();
-    for pair in requests.chunks_exact(2) {
+    let (pairs, remainder) = requests.as_chunks::<2>();
+    assert!(remainder.is_empty());
+    for pair in pairs {
         assert_eq!(pair[0], ("/api/tags".into(), false, false, false));
         assert_eq!(pair[1], ("/api/chat".into(), false, false, false));
     }
