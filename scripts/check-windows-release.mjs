@@ -9,8 +9,8 @@ import { unzipSync } from 'fflate'
 
 const [, , arch, root = 'release', version = JSON.parse(readFileSync('package.json')).version] = process.argv
 assert(['x64', 'arm64'].includes(arch))
-const zip = readFileSync(join(root, 'Hover-Windows-' + arch + '.zip'))
-const binary = Buffer.from(unzipSync(zip)['Hover.exe'])
+const zip = readFileSync(join(root, 'Sparky-Windows-' + arch + '.zip'))
+const binary = Buffer.from(unzipSync(zip)['Sparky.exe'])
 assert.equal(binary.readUInt16LE(0), 0x5a4d)
 const pe = binary.readUInt32LE(60)
 assert.equal(binary.readUInt32LE(pe), 0x4550)
@@ -21,7 +21,7 @@ assert(i >= 0)
 binary.write('NSS', i + marker.length)
 const tmp = mkdtempSync(join(tmpdir(), 'hover-payload-'))
 try {
-  const installer = join(root, 'Hover_' + version + '_' + arch + '-setup.exe')
+  const installer = join(root, 'Sparky_' + version + '_' + arch + '-setup.exe')
   execFileSync(process.platform === 'win32' ? '7z' : '7zz', ['x', '-y', '-o' + tmp, installer, 'reflexdesk.exe'])
   const payload = join(tmp, 'reflexdesk.exe')
   assert(binary.equals(readFileSync(payload)), 'Unexpected installer payload')

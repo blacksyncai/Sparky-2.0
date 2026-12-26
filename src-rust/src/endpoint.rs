@@ -1,7 +1,7 @@
 //! Pure request codecs for interchangeable model servers. A request has exactly one
 //! destination, message format and credential. Protocol failures are never retried.
 use crate::settings::{
-    api_base, failed_status, request, valid_model, Keys, Prefs, Protocol, Vessel,
+    api_base, failed_status, request, valid_model, Keys, Prefs, Protocol, Vessel, MISTRAL_BASE,
 };
 use anyhow::{bail, ensure, Context, Result};
 use reqwest::{Client, RequestBuilder};
@@ -95,6 +95,13 @@ impl<'a> Target<'a> {
                 Protocol::Messages,
                 Some(k.need("anthropic")?),
                 false,
+            ),
+            Vessel::Mistral => (
+                MISTRAL_BASE.into(),
+                &p.mistral_model,
+                Protocol::Chat,
+                Some(k.need("mistral")?),
+                true,
             ),
             Vessel::Local => {
                 let base = api_base(&p.local_url, true, p.local_protocol)?;
@@ -192,7 +199,7 @@ impl<'a> Target<'a> {
         let status = reply.status();
         ensure!(
             !status.is_redirection(),
-            "Local server redirected the key test. Hover sends a key only to the saved address."
+            "Local server redirected the key test. Sparky sends a key only to the saved address."
         );
         ensure!(
             !matches!(status.as_u16(), 401 | 403),
@@ -301,22 +308,27 @@ impl<'a> Target<'a> {
         }
         self.post(http, path, body).await
     }
+    fn provider_label(&self) -> &'static str {
+        if self.local {
+            "Local model"
+        } else if self.base == "https://api.openai.com/v1" {
+            "OpenAI API"
+        } else if self.base == "https://api.anthropic.com/v1" {
+            "Anthropic API"
+        } else if self.base == crate::settings::ROUTER_BASE {
+            "OpenRouter"
+        } else if self.base == MISTRAL_BASE {
+            "Mistral API"
+        } else {
+            "Compatible API"
+        }
+    }
     async fn post(&self, http: &Client, path: &str, body: Value) -> Result<String> {
         let mut req = self.authorize(self.client(http).post(format!("{}/{path}", self.base)));
         if self.room.is_some() {
             req = req.timeout(LONG_REPLY);
         }
-        let data = request(
-            req.json(&body),
-            if self.local {
-                "Local model"
-            } else if self.base == "https://api.anthropic.com/v1" {
-                "Anthropic API"
-            } else {
-                self.protocol.label()
-            },
-        )
-        .await?;
+        let data = request(req.json(&body), self.provider_label()).await?;
         self.protocol.decode(&data)
     }
     fn encode(&self, text: &str, image: Option<&str>, structured: bool) -> (&'static str, Value) {
@@ -411,14 +423,6 @@ fn text_parts(data: &Value, kind: &str) -> Result<String> {
         .collect())
 }
 impl Protocol {
-    fn label(self) -> &'static str {
-        match self {
-            Self::Chat => "Chat completions",
-            Self::Messages => "Messages API",
-            Self::Responses => "Responses API",
-            Self::Ollama => "Ollama",
-        }
-    }
     fn decode(self, data: &Value) -> Result<String> {
         ensure!(data["error"].is_null(), "Model server returned an error");
         let text = match self {
@@ -646,6 +650,38 @@ mod tests {
         assert_eq!(header(&p, &keys).as_deref(), Some("fixture-local"));
         p.vessel = Vessel::Compatible;
         assert!(Target::new(&p, &keys).unwrap().key.is_none());
+    }
+    #[test]
+    fn mistral_uses_chat_completions_with_only_its_own_key() {
+        let client = crate::settings::http();
+        let mut p = Prefs {
+            vessel: Vessel::Mistral,
+            ..Default::default()
+        };
+        p.set_model("mistral-medium-latest").unwrap();
+        for other in ["openai", "compatible", "openrouter"] {
+            assert!(Target::new(&p, &Keys::with(other)).is_err(), "{other}");
+        }
+        let keys = Keys::with("mistral");
+        let target = Target::new(&p, &keys).unwrap();
+        assert_eq!(target.directory(), "https://api.mistral.ai/v1/models");
+        let req = target
+            .authorize(client.get(target.directory()))
+            .build()
+            .unwrap();
+        assert_eq!(req.headers()["authorization"], "Bearer fixture");
+        let (path, body) = target.encode("Return JSON", Some("abc"), true);
+        assert_eq!(path, "chat/completions");
+        assert_eq!(body["model"], "mistral-medium-latest");
+        assert_eq!(body["response_format"]["type"], "json_object");
+        assert_eq!(
+            body["messages"][0]["content"][1]["image_url"]["url"],
+            "data:image/jpeg;base64,abc"
+        );
+        // Reasoning models return typed chunks. Only the answer is kept.
+        let reply = json!({"choices":[{"finish_reason":"stop","message":{"role":"assistant","tool_calls":null,
+            "content":[{"type":"thinking","thinking":[{"type":"text","text":"internal"}]},{"type":"text","text":"safe"}]}}]});
+        assert_eq!(target.protocol.decode(&reply).unwrap(), "safe");
     }
     #[test]
     fn partial_refused_and_tool_responses_cannot_turn_into_actions() {

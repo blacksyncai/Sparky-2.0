@@ -10,7 +10,7 @@ import sys
 import tomllib
 
 REPO = "promptadvisers/hover"
-NAMES = ("Hover-macOS.dmg", "Hover-Windows-x64-setup.exe", "Hover-Windows-arm64-setup.exe")
+NAMES = ("Sparky-macOS.dmg", "Sparky-Windows-x64-setup.exe", "Sparky-Windows-arm64-setup.exe")
 
 
 def require(condition, message):
@@ -76,7 +76,7 @@ def prepare(v, mac, windows):
     shutil.copyfile(verified(mac_dir, NAMES[0]), out / NAMES[0])
     for arch, name in zip(["x64", "arm64"], NAMES[1:]):
         folder = ("signed-" if windows else "desktop-Windows-") + arch
-        shutil.copyfile(verified(folder, f"Hover_{v}_{arch}-setup.exe"), out / name)
+        shutil.copyfile(verified(folder, f"Sparky_{v}_{arch}-setup.exe"), out / name)
     (out / "SHA256SUMS").write_text("".join(f"{digest(out / n)}  {n}\n" for n in NAMES))
     apple = "Signed with Developer ID and notarized by Apple." if mac else "No Apple Developer ID signature or notarization. Gatekeeper may block opening."
     ms = "Publisher signed with Microsoft Artifact Signing." if windows else "No publisher signature. Windows may show an unknown publisher warning."

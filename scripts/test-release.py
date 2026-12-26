@@ -28,9 +28,9 @@ class ReleaseTests(unittest.TestCase):
             try:
                 os.chdir(tmp)
                 for arch, filename in [
-                    ("macOS-universal", "Hover-macOS.dmg"),
-                    ("Windows-x64", "Hover_1.0.0_x64-setup.exe"),
-                    ("Windows-arm64", "Hover_1.0.0_arm64-setup.exe"),
+                    ("macOS-universal", "Sparky-macOS.dmg"),
+                    ("Windows-x64", "Sparky_1.0.0_x64-setup.exe"),
+                    ("Windows-arm64", "Sparky_1.0.0_arm64-setup.exe"),
                 ]:
                     root = Path("incoming/desktop-" + arch) / "release"
                     root.mkdir(parents=True)

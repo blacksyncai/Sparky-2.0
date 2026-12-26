@@ -8,7 +8,7 @@ use std::sync::LazyLock;
 static LEAD: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
         r"(?i)^(?:(?:okay|ok|great|alright|all right|cool|nice|perfect|awesome|thanks|thank you|",
-        r"now|so|and|well|hey|yo|um+|uh+|er+|yeah|yes|yep|sure|hover|please|kindly|",
+        r"now|so|and|well|hey|yo|um+|uh+|er+|yeah|yes|yep|sure|hover|sparky|please|kindly|",
         r"that was (?:great|perfect|awesome|nice|good)|that worked(?: (?:great|fine|well))?|it worked|that did it|(?:nice|good|great) (?:work|job)|well done|",
         r"would you mind|do you mind|would you please|",
         r"can you|could you|would you|will you|i want you to|i need you to|i'd like you to|",
@@ -61,7 +61,7 @@ mod tests {
             ),
             ("Great, close all the tabs now.", "close all the tabs"),
             ("um could you open Notes please?", "open Notes"),
-            ("Hey Hover, please stop", "stop"),
+            ("Hey Sparky, please stop", "stop"),
             ("never mind cancel that", "cancel that"),
             (
                 "alright close those tabs you just opened please",

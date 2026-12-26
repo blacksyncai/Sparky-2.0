@@ -1,7 +1,7 @@
 import { holdToTalk } from './hold-to-talk.js'
-import { desktopAccess, accessPrompt, desktopHint } from './access.js'
+import { desktopAccess, accessPrompt, desktopHint, safetyStopMessage } from './access.js'
 import { widgetGesture } from './widget.js'
-import { fishService, voiceControls } from './voice-controls.js'
+import { fishService, voiceControls, configuredVoice } from './voice-controls.js'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import {
@@ -91,7 +91,8 @@ let noticeTimer,
   seenPrompts = new Set(),
   feedVersion = 0,
   chats = null,
-  feedItems = []
+  feedItems = [],
+  shortcutNoticed = false
 const plain = (v) => String(v?.message || v || '').replace(/[\u2013\u2014]/g, '-')
 function seen(store, key) {
   if (!key) return false
@@ -259,8 +260,8 @@ function leaveBar() {
     setWidgetView('rest')
     foldTimer = setTimeout(() => {
       if (widgetView === 'rest' && !$('.instrument').matches(':hover') && idleWidget()) fold()
-    }, 10000)
-  }, 850)
+    }, 30000)
+  }, 2500)
 }
 function compose(native = false) {
   if (floating) setWidgetView(state?.prefs.onboarded === false ? 'welcome' : 'compose', native)
@@ -343,6 +344,16 @@ const connectionsButton = (text) =>
   /\b(?:in|to) Connections\b|connection change|sign-in/i.test(text)
     ? '<button type="button" class="soft" data-action="connections">Open Connections</button>'
     : ''
+const activityButton = (text) =>
+  safetyStopMessage(text)
+    ? '<button type="button" class="soft" data-action="open-activity">Open Activity</button>'
+    : ''
+const widgetCheckButton = (text) =>
+  /\b(?:accessibility|input monitor(?:ing)?|screen (?:access|recording|capture)|execution model|model timed out|voice setup timed out)\b/i.test(
+    text,
+  )
+    ? '<button type="button" class="soft" data-action="check-hover">Check Sparky</button>'
+    : ''
 function renderFeed() {
   if (!floating) return
   if (feedFrame) {
@@ -359,7 +370,8 @@ function renderFeed() {
           if (item.kind === 'step') {
             const msText = item.ms ? `<b>${Math.round(item.ms)} ms</b>` : ''
             const edit = item.phase === 'stopped' ? editButton(item.id) : ''
-            return `<div class="feed-step" data-phase="${safe(item.phase)}"><span>${item.firecrawl ? fireIcon : ''}${safe(plain(item.text))}</span>${msText}</div>${edit && `<div class="feed-actions">${edit}</div>`}`
+            const heard = item.heard ? ` <small class="heard-line">· Heard “${safe(plain(item.heard))}”</small>` : ''
+            return `<div class="feed-step" data-phase="${safe(item.phase)}"><span>${item.firecrawl ? fireIcon : ''}${safe(plain(item.text))}${heard}</span>${msText}</div>${edit && `<div class="feed-actions">${edit}</div>`}`
           }
           const media = /^data:image\/(?:png|jpeg|webp);base64,/.test(item.image || '')
             ? `<div class="feed-media"><img src="${safe(item.image)}" alt="Generated image"><button type="button" class="soft feed-open-tab" data-action="open-asset">Open in Studio</button></div>`
@@ -374,7 +386,13 @@ function renderFeed() {
           const others = item.alternatives?.length
             ? `<div class="other-picks">${item.alternatives.map((p) => `<button type="button" data-action="open-product" data-listing="${safe(p.url)}"><span>${safe(p.name)}</span><b>${safe(p.price || '')} ${p.stars ? '· ' + safe(p.stars) + '/5' : ''}</b>${icon('arrow-square-out')}</button>`).join('')}</div>`
             : ''
-          const fixes = item.kind === 'error' ? editButton(item.id) + connectionsButton(item.text) : ''
+          const fixes =
+            item.kind === 'error'
+              ? editButton(item.id) +
+                activityButton(item.text) +
+                connectionsButton(item.text) +
+                widgetCheckButton(item.text)
+              : ''
           const editBtn = fixes && `<div class="feed-actions">${fixes}</div>`
           const tabBtn =
             !media && item.tab
@@ -382,7 +400,7 @@ function renderFeed() {
               : ''
           const hint = item.kind === 'error' ? desktopHint(item.text) : ''
           const speaker = item.speech
-            ? ` role="group" aria-label="${item.kind === 'user' ? 'Your voice' : 'Hover reply'}"`
+            ? ` role="group" aria-label="${item.kind === 'user' ? 'Your voice' : 'Sparky reply'}"`
             : ''
           let text
           if (item.kind === 'assistant') {
@@ -457,6 +475,7 @@ function speechInFeed(event) {
       firecrawl: line.firecrawl,
       phase: line.tone === 'stopped' ? 'stopped' : 'voice',
       text: line.text,
+      ...(line.heard ? { heard: line.heard } : {}),
     })
     return
   }
@@ -483,7 +502,7 @@ function speechInFeed(event) {
 }
 const desktopReady = () => desktopAccess(state.permissions).ready
 const revealButton =
-  '<button type="button" class="soft" data-action="reveal-app" title="Select the running copy in Finder">Show Hover</button>'
+  '<button type="button" class="soft" data-action="reveal-app" title="Select the running copy in Finder">Show Sparky</button>'
 function permissionButtons(steps) {
   return steps
     .map(
@@ -505,7 +524,9 @@ function renderAccess(errorText = '') {
       : desktopReady()
         ? `<span class="access-ready">${icon('check-circle')} Ready</span>`
         : permissionButtons(prompt.steps) + (prompt.reveal ? revealButton : '')
-    $('#model-hint').textContent = state.needs || ''
+    $('#model-hint').textContent = state.keychain_wait
+      ? 'Waiting for system credential store access. Check for a macOS Keychain prompt behind other windows.'
+      : state.needs || ''
     return
   }
   if (!floating) return
@@ -521,22 +542,30 @@ function renderAccess(errorText = '') {
     }
   }
   // Access comes first in setup. A model that cannot answer comes next.
-  const needsModel = !!state.needs && !prompt.label
-  banner.hidden = !setup && ((!prompt.label && !needsModel) || widgetView !== 'expanded')
+  const keychainWait = !!state.keychain_wait && !prompt.label
+  const needsModel = !!state.needs && !prompt.label && !keychainWait
+  banner.hidden = !setup && ((!prompt.label && !needsModel && !keychainWait) || widgetView !== 'expanded')
   if (banner.hidden) return
   // The voice session holds a settings read lock. Ending it is separate
   // from granting access and never replays a previous request.
   const locked = prompt.enable && voice?.open
   const hint = locked
     ? 'Screen reading is off. End the call to choose what to share.'
-    : needsModel ? state.needs : prompt.hint
+    : keychainWait
+      ? 'Waiting for system credential store access. Check for a macOS Keychain prompt behind other windows.'
+      : needsModel ? state.needs : prompt.hint
+  const quitBtn = '<button type="button" class="soft" data-action="quit">Quit Sparky</button>'
   const buttons = locked
     ? '<button type="button" class="primary" data-action="end-for-setup">End call and set up</button>'
-    : prompt.enable
-      ? enableScreen + '<button type="button" class="soft" data-action="screen-options">Image settings</button>'
-      : needsModel
-        ? chooseModelButton
-        : permissionButtons(prompt.steps) + (prompt.reveal ? revealButton : '')
+    : keychainWait
+      ? ''
+      : prompt.enable
+        ? enableScreen + '<button type="button" class="soft" data-action="screen-options">Image settings</button>'
+        : needsModel
+          ? chooseModelButton
+          : permissionButtons(prompt.steps) +
+            (prompt.reveal ? revealButton : '') +
+            (prompt.restart ? quitBtn : '')
   banner.innerHTML = `<span>${safe(hint)}</span><div class="banner-actions">${buttons}${setup ? '<button type="button" class="soft" data-action="compose">Done</button>' : ''}</div>`
 }
 // First-run steps end at the bar, or at the model choice when nothing can answer yet.
@@ -556,6 +585,29 @@ async function chooseMode(mode, setup = false) {
     preferenceChange = null
     renderStatus()
   }
+}
+// A change during a call applies at once and is saved when the call ends,
+// because settings are locked while a call or task is running.
+let silentWish = null
+const repliesSilent = () => silentWish ?? state?.prefs.voice_silent === true
+async function saveSilent() {
+  if (silentWish === null || voice.open) return
+  const on = silentWish
+  try {
+    if (on !== state.prefs.voice_silent) {
+      await send('voice_silent', { on })
+      await refresh()
+    }
+  } finally {
+    if (silentWish === on) silentWish = null
+    renderStatus()
+  }
+}
+async function toggleSilent() {
+  silentWish = !repliesSilent()
+  if (voice.open) voice.setSilent(silentWish)
+  renderStatus()
+  await saveSilent()
 }
 async function chooseModel(field, choice) {
   if (preferenceChange || (floating ? voice?.open : connected) || state.state !== 'idle')
@@ -666,7 +718,13 @@ function renderStatus() {
   const starting = main && !!voiceStarting && !live
   const msg =
     {
-      idle: starting ? 'Starting voice' : live ? voiceText || 'Voice on' : setupStatus || (state?.needs ? 'Set up a model' : 'Ready'),
+      idle: starting
+        ? 'Starting voice'
+        : live
+          ? voiceText || 'Voice on'
+          : state?.keychain_wait
+            ? 'Waiting for keychain'
+            : setupStatus || (state?.needs ? 'Set up a model' : 'Ready'),
       review: 'Review action',
       paused: 'Paused by input',
       running: statusStep || 'Working',
@@ -717,6 +775,24 @@ function renderStatus() {
     if (voiceLabel.textContent !== 'Voice' &&
         (widgetView !== 'controls' || busy || state.prefs.local_only || state.prefs.voice !== 'text'))
       voiceLabel.textContent = 'Voice'
+    const quiet = $('#widget-silent')
+    const silent = repliesSilent()
+    if (quiet.dataset.silent !== String(silent)) {
+      quiet.dataset.silent = String(silent)
+      quiet.setAttribute('aria-label', silent ? 'Silent replies on' : 'Talks back. Silent replies off')
+      quiet.title = silent ? 'Sparky acts without talking back. Click for spoken replies.' : 'Click to have Sparky act without talking back.'
+      quiet.innerHTML = icon(silent ? 'speaker-slash' : 'speaker-high') + `<span>${silent ? 'Silent' : 'Talks back'}</span>`
+    }
+    quiet.hidden = state.prefs.voice === 'text'
+    const quickVoice = $('#widget-voice-quick')
+    if (quickVoice) {
+      const suggested = !busy ? configuredVoice(state.prefs, state.keys) : ''
+      quickVoice.hidden = !suggested
+      if (suggested) {
+        quickVoice.dataset.voiceChoice = suggested
+        quickVoice.textContent = 'Enable ' + voices[suggested]
+      }
+    }
     $('.widget-access').hidden = busy
     const mode = modeName(state.mode)
     const v = state.prefs.vessel
@@ -792,7 +868,9 @@ function renderStatus() {
   if (main) {
     ui.callState(live)
     $('#screen-call-hint').hidden = !live
-    $('#model-needed').hidden = !state.needs || !!live || status !== 'idle'
+    $('#model-needed').hidden = (!state.needs && !state.keychain_wait) || !!live || status !== 'idle'
+    $('#model-needed strong').textContent = state.keychain_wait ? 'Waiting for keychain' : 'Set up a model'
+    $('#model-needed .primary').hidden = !!state.keychain_wait
     $('#setup').hidden = !!state.prefs.onboarded || !!live || status !== 'idle'
     $('#vessel').disabled = !!state.prefs.local_only || !!live || status !== 'idle'
     const duplex = state.prefs.voice === 'duplex'
@@ -845,7 +923,7 @@ const focusChoice = (selector) =>
   waylandSelects ? waylandSelects.focus(selector) : $(selector)?.focus({ preventScroll: true })
 function renderSettings(data) {
   if (main && data.settings_recovery && !state?.settings_recovery)
-    notify('Saved settings could not be read. Device only is on. Review Connections before saving. Hover will back up the original file.', true)
+    notify('Saved settings could not be read. Device only is on. Review Connections before saving. Sparky will back up the original file.', true)
   const waitingForGrant = floating && widgetView === 'setup' && state && (!desktopReady() || !!state.needs)
   if (data.mode && data.mode !== 'dry_run' && pendingPreview) {
     pendingPreview = null
@@ -897,6 +975,13 @@ function renderSettings(data) {
   renderStatus()
   if (waitingForGrant && state.prefs.screen && desktopReady() && !state.needs) compose()
   if (floating && widgetView === 'welcome' && p.onboarded) compose()
+  if (main && data.shortcut_fallback && !shortcutNoticed && !data.smoke) {
+    shortcutNoticed = true
+    const activeShortcut = state.shortcut
+      ? state.shortcut.replace('Alt+', navigator.platform.includes('Mac') ? 'Option+' : 'Alt+')
+      : 'the menu bar icon'
+    notify('Default shortcut is used by another app. Use ' + activeShortcut + ' to open Sparky.')
+  }
 }
 async function refresh() {
   const serial = ++snapshotId
@@ -1061,7 +1146,11 @@ function failed(id, message) {
     const text = plain(message)
     renderAccess(text)
     pushFeed({ kind: 'error', id, text })
-    if (!seenPrompts.has(id) && widgetView !== 'compact' && widgetView !== 'expanded') notify(text)
+    if (widgetView === 'compact' && !permissionIssue) {
+      setWidgetView('expanded')
+    } else if (!seenPrompts.has(id) && widgetView !== 'compact' && widgetView !== 'expanded') {
+      notify(text)
+    }
   }
 }
 const productPage = (url) =>
@@ -1118,6 +1207,8 @@ function answer(payload) {
       needsDrive: !!payload.needs_drive,
       tab: payload.rows ? 'research' : payload.tab || '',
     })
+    if (widgetView === 'compact' && payload.verified === false && !payload.summary && !payload.listing)
+      setWidgetView('expanded')
   }
 }
 async function run(previewId = '', listing = '') {
@@ -1558,6 +1649,7 @@ async function init() {
       }
       if (msg && (msg !== voiceText || !voice.open)) {
         voiceText = msg
+        if (!voice.open) protect(null, saveSilent)
         if (permissionIssue) renderAccess()
         if (!voice.open && !['Voice off', 'Call ended', 'Voice setup cancelled'].includes(msg)) {
           voiceEnded = msg
@@ -1731,6 +1823,7 @@ async function init() {
         $('.width-setting output').textContent = '424'
         state.widget_width = 424
       })
+    if (action === 'toggle-silent') return protect(b, toggleSilent)
     if (action === 'fold') return widgetView === 'pebble' ? compose() : fold()
     if (action === 'fold-rest') return fold()
     if (action === 'rest-mic') {
@@ -1761,6 +1854,25 @@ async function init() {
     if (action === 'show-conversation') return setWidgetView('expanded')
     if (action === 'connections') {
       protect(null, () => showConsole('connections', 'planner'))
+      return
+    }
+    if (action === 'open-activity') {
+      protect(null, () => showConsole('session', 'activity'))
+      return
+    }
+    if (action === 'check-hover') {
+      protect(null, () => showConsole('connections', 'check'))
+      return
+    }
+    if (action === 'quit' && e.isTrusted) {
+      protect(b, () => send('quit'))
+      return
+    }
+    if (action === 'enable-voice-quick' && e.isTrusted) {
+      const choice = b.dataset.voiceChoice
+      if (choice && Object.hasOwn(voices, choice)) {
+        protect(b, () => chooseModel('voice', choice))
+      }
       return
     }
     if (action === 'new-chat') {

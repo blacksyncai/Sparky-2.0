@@ -11,6 +11,7 @@ const harnesses = {
   },
   openai: { name: "OpenAI API", list: true },
   anthropic: { name: "Anthropic API", list: true },
+  mistral: { name: "Mistral API", list: true },
   local: { name: "Local", list: true },
   compatible: { name: "Compatible API", list: true },
 };

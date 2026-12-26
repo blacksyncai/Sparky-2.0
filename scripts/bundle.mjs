@@ -79,12 +79,12 @@ function bundlePortable() {
     'Use --from-portable [--arm64|--x64]',
   )
   const target = arch === 'arm64' ? 'aarch64-pc-windows-gnullvm' : 'x86_64-pc-windows-gnu'
-  const basename = 'Hover-Windows-' + arch
+  const basename = 'Sparky-Windows-' + arch
   const output = join(stage, 'target')
   const dir = join(output, target, 'release')
   mkdirSync(dir, { recursive: true })
   const content = unzipSync(readFileSync(join(release, basename + '.zip')))
-  assert.deepEqual(Object.keys(content).sort(), ['Hover.exe', 'WebView2Loader.dll'])
+  assert.deepEqual(Object.keys(content).sort(), ['Sparky.exe', 'WebView2Loader.dll'])
   for (const [name, bytes] of Object.entries(content)) {
     const executable = Buffer.from(bytes)
     assert.equal(executable.subarray(0, 2).toString(), 'MZ')
@@ -95,7 +95,7 @@ function bundlePortable() {
       arch === 'arm64' ? 0xaa64 : 0x8664,
       'Wrong Windows architecture',
     )
-    writeFileSync(join(dir, name === 'Hover.exe' ? identifier + '.exe' : name), bytes)
+    writeFileSync(join(dir, name === 'Sparky.exe' ? identifier + '.exe' : name), bytes)
   }
   if (arch === 'arm64') cpSync(join(dir, 'WebView2Loader.dll'), join(cargo, 'WebView2Loader.dll'))
   execFileSync(
@@ -121,7 +121,7 @@ function bundlePortable() {
     'uninstall.exe',
   ])
   for (const [name, bytes] of Object.entries(content)) {
-    const f = join(unpack, name === 'Hover.exe' ? identifier + '.exe' : name)
+    const f = join(unpack, name === 'Sparky.exe' ? identifier + '.exe' : name)
     assert.equal(digest(readFileSync(f)), digest(bytes), 'Installer payload did not match ' + name)
   }
   const destination = join(release, basename + '-setup.exe')

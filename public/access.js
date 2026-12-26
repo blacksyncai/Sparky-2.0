@@ -37,36 +37,62 @@ export function accessPrompt(state, issue = '', setup = false) {
     }
   if (steps.length) {
     const reveal = !!state.can_reveal && steps.some(([key]) => ['accessibility', 'monitor'].includes(key))
+    const mac = state.supports?.platform === 'macos' || !!state.can_reveal
     return {
       steps,
       reveal,
       label: 'Check ' + steps[0][1],
       hint: reveal
-        ? 'Turn Hover on. Already on? Remove it, then add this copy.'
-        : steps[0][0] === 'capture' && state.can_reveal
+        ? 'Turn Sparky on. Already on? Remove it, then add this copy.'
+        : steps[0][0] === 'capture' && mac
           ? // macOS reports this grant only to a newly started process.
-            'Turn Hover on in System Settings, then quit and reopen it.'
-          : 'Allow access in system settings. Hover will check again automatically.',
+            'Turn Sparky on in System Settings, then quit and reopen it.'
+          : 'Allow access in system settings. Sparky will check again automatically.',
     }
   }
   if (desktop && access.reconnecting && (setup || !focus || focus === 'Input Monitoring'))
     return {
       steps,
+      restart: true,
       label: 'Reconnecting input',
-      hint: 'Access is on. Restart Hover if the input monitor stays offline.',
+      hint: 'Access is on, but the input listener is offline. Restart Sparky, or remove and re-add Sparky in Input Monitoring.',
     }
   return { steps, label: '', hint: 'Desktop control is ready.' }
+}
+
+const LOCAL_CHECKED =
+  /(?: Checked [A-Za-z0-9 ._+&-]{1,80}(?: \((?:Window title|Control label or context|Screen text|Combined window text|Browser Guard), [a-z -]{1,60}\))?| \((?:Window title|Control label or context|Screen text|Combined window text|Browser Guard), [a-z -]{1,60}\))\.$/
+
+const SAFETY_STOP_MESSAGES = new Set([
+  'Screen reading stopped before model access. A local check flagged possible untrusted instructions.',
+  'A control label or its context suggested skipping a safety check. The model was not asked. Check visible permission controls.',
+  'Screen reading stopped before model access because of a recent Browser Guard alert.',
+  'Input sent. Untrusted instructions stopped verification. Check the result before repeating anything.',
+  'The model flagged untrusted instructions. No input sent for this step.',
+  'Untrusted instructions detected. See the blocked step in Activity before continuing.',
+  'Untrusted instructions detected',
+  'I stopped before sharing an untrusted screen or taking another action.',
+])
+
+function normalizeKnownMessage(message) {
+  if (typeof message !== 'string') return ''
+  const stripped = message.replace(LOCAL_CHECKED, '')
+  return SAFETY_STOP_MESSAGES.has(stripped) ? stripped : message
+}
+
+export function safetyStopMessage(message) {
+  return SAFETY_STOP_MESSAGES.has(normalizeKnownMessage(message))
 }
 
 // Match only known stop reasons. Never render an instruction, URL or
 // action supplied by a page or provider as part of Hover's own help.
 export function desktopHint(message) {
-  switch (message) {
+  switch (normalizeKnownMessage(message)) {
     case 'A different app is covering this control':
     case 'Another window of this app is in front':
     case 'Move the floating controls away from the target':
     case 'Couldn’t verify that the target window would receive input. No input sent.':
-      return 'Bring the target window forward. Move any overlapping panels, including Hover, away from the control.'
+      return 'Bring the target window forward. Move any overlapping panels, including Sparky, away from the control.'
     case 'The target moved or the screen changed. I discarded the action.':
     case 'Target window changed. Start a new task.':
     case 'Screen changed. Discarded the action.':
@@ -80,14 +106,20 @@ export function desktopHint(message) {
     case 'Input sent. Focus changed, so verification stopped.':
       return 'The action may have worked. Check the destination for changes before sending anything again.'
     case 'Stopped or paused':
-      return 'Mouse or keyboard input interrupted this step. Check what changed, then leave the mouse and keyboard alone while Hover works.'
+      return 'Mouse or keyboard input interrupted this step. Check what changed, then leave the mouse and keyboard alone while Sparky works.'
     case 'Several controls match. Name the row or section.':
     case 'Missing or ambiguous control':
     case 'Missing or ambiguous control. Several controls share that label. Specify the row, such as ‘click Open in the Budget row’.':
       return 'Name the row, section or window with the control, exactly as it appears on screen.'
     case 'Input monitor unavailable':
-    case 'Desktop control is reconnecting. Restart Hover if the input monitor stays offline.':
-      return 'Open Desktop setup. Check Accessibility and Input Monitoring. If both are on, fully quit and reopen Hover.'
+    case 'Desktop control is reconnecting. Restart Sparky if the input monitor stays offline.':
+      return 'Open Desktop setup. Check Accessibility and Input Monitoring. If both are on, fully quit and reopen Sparky.'
+    case 'Screen reading stopped before model access. A local check flagged possible untrusted instructions.':
+      return 'Open Activity to see which app and category triggered the local check. Review the active window and keep safety checks on.'
+    case 'A control label or its context suggested skipping a safety check. The model was not asked. Check visible permission controls.':
+      return 'A visible permission control or assistant panel matched a safety rule. Hide the assistant sidebar or switch windows, and keep safety checks on.'
+    case 'Screen reading stopped before model access because of a recent Browser Guard alert.':
+      return 'Browser Guard recently flagged this tab. Review the page yourself and keep safety checks on.'
     case 'Input sent. Untrusted instructions stopped verification. Check the result before repeating anything.':
       return 'The action may have worked. A new tab or window can expose different content. See the blocked step in Activity.'
     case 'The model flagged untrusted instructions. No input sent for this step.':
@@ -99,6 +131,8 @@ export function desktopHint(message) {
     case 'Approval timed out':
     case 'Approval expired. Repeat the task.':
       return 'Review a fresh request. The 45 seconds include time spent paused before input.'
+    case 'Voice setup timed out':
+      return 'Check your internet connection, API key, and Check Sparky > Test mic before starting voice again.'
     default:
       return ''
   }

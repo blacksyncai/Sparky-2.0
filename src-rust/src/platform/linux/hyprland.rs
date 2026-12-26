@@ -304,7 +304,7 @@ hl.dispatch(hl.dsp.event("hover-takeover>armed>{nonce}"))"#
     )
 }
 
-const HOVER_RULE: &str = r#"hl.window_rule({name="hover-surfaces", match={title="^Hover (widget|confirm)$"}, float=true, pin=true})"#;
+const HOVER_RULE: &str = r#"hl.window_rule({name="hover-surfaces", match={title="^Sparky (widget|confirm)$"}, float=true, pin=true})"#;
 
 /// A line from socket2 that matters to takeover.
 #[derive(Debug, PartialEq, Eq)]
@@ -426,7 +426,7 @@ impl Hyprland {
     pub fn move_widget(&self, id: u64, pid: u32, x: i32, y: i32) -> Result<()> {
         // Only numeric arguments enter Lua. Check ownership again inside the
         // compositor, with no fallback to an unguarded delayed dispatcher.
-        self.command(&format!(r#"eval local w=hl.get_window("address:0x{id:x}") if w and w.pid=={pid} and w.title=="Hover widget" and w.floating and w.mapped and not w.hidden then hl.dispatch(hl.dsp.window.move({{x={x},y={y},relative=false,window="address:0x{id:x}"}})) end"#))
+        self.command(&format!(r#"eval local w=hl.get_window("address:0x{id:x}") if w and w.pid=={pid} and w.title=="Sparky widget" and w.floating and w.mapped and not w.hidden then hl.dispatch(hl.dsp.window.move({{x={x},y={y},relative=false,window="address:0x{id:x}"}})) end"#))
     }
     pub fn move_cursor(&self, x: f64, y: f64) -> Result<()> {
         self.command(&dispatch_text(
@@ -461,8 +461,8 @@ impl Hyprland {
         if self.lua() {
             self.command(&format!("eval {HOVER_RULE}"))
         } else {
-            self.command("keyword windowrulev2 float,title:^Hover (widget|confirm)$")?;
-            self.command("keyword windowrulev2 pin,title:^Hover (widget|confirm)$")
+            self.command("keyword windowrulev2 float,title:^Sparky (widget|confirm)$")?;
+            self.command("keyword windowrulev2 pin,title:^Sparky (widget|confirm)$")
         }
     }
     pub fn unwatch_keys(&self) {

@@ -20,7 +20,7 @@ fi
 # disposable build on an unconfigured machine may opt in to ad hoc signing.
 signer="$(python3 scripts/macos-signing.py select)"
 ensure_closed() {
-  if /bin/ps -ax -o comm= | grep -Fx "$root/release/Hover.app/Contents/MacOS/reflexdesk" >/dev/null; then
+  if /bin/ps -ax -o comm= | grep -Fx "$root/release/Sparky.app/Contents/MacOS/reflexdesk" >/dev/null; then
     echo "Quit this copy of Hover before replacing it. Its files are unchanged." >&2
     exit 1
   fi
@@ -50,7 +50,7 @@ export CFLAGS="-ffile-prefix-map=$HOME=/builder -ffile-prefix-map=/private/tmp=/
 touch "$stage/.desktop-bundle-stage"
 cd "$stage/src-rust"
 python3 "$root/scripts/stage-dependencies.py"
-app="$stage/Hover.app"
+app="$stage/Sparky.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 build=(cargo build --release --locked --features custom-protocol --bin reflexdesk)
 executable="$app/Contents/MacOS/reflexdesk"
@@ -82,7 +82,7 @@ p.update(CFBundleName=cfg['productName'], CFBundleDisplayName=cfg['productName']
 PY
 plutil -lint "$app/Contents/Info.plist"
 codesign --force --sign "$signer" --timestamp=none "$app"
-python3 "$root/scripts/macos-signing.py" check "$root/release/Hover.app" "$app" "$signer"
+python3 "$root/scripts/macos-signing.py" check "$root/release/Sparky.app" "$app" "$signer"
 python3 - "$app" "$stage/dist" <<'PY'
 import sys,pathlib,os
 prefix=bytes([47])+b'Users'+bytes([47])
@@ -94,28 +94,28 @@ for d in sys.argv[1:]:
                 raise SystemExit('Non-neutral build in '+f.name)
 PY
 cd "$stage"
-ditto -c -k --keepParent --norsrc "$app" Hover-macOS.zip
-ditto -x -k Hover-macOS.zip "$stage/readback"
-codesign --verify --deep --strict "$stage/readback/Hover.app"
-diff -rq "$app" "$stage/readback/Hover.app"
+ditto -c -k --keepParent --norsrc "$app" Sparky-macOS.zip
+ditto -x -k Sparky-macOS.zip "$stage/readback"
+codesign --verify --deep --strict "$stage/readback/Sparky.app"
+diff -rq "$app" "$stage/readback/Sparky.app"
 cd "$root"
 ensure_closed
 mkdir -p release
-if test -e release/Hover.app || test -e release/Hover-macOS.zip; then
+if test -e release/Sparky.app || test -e release/Sparky-macOS.zip; then
   previous=$(mktemp -d "$root/release/previous.XXXXXXXX")
   # Launch Services discovers old .app bundles even in backup directories.
   # Preserve a byte-checked archive without leaving another launchable copy.
-  if test -d release/Hover.app; then
-    ditto -c -k --keepParent --norsrc release/Hover.app "$previous/Installed.zip"
+  if test -d release/Sparky.app; then
+    ditto -c -k --keepParent --norsrc release/Sparky.app "$previous/Installed.zip"
     ditto -x -k "$previous/Installed.zip" "$stage/previous"
-    diff -rq release/Hover.app "$stage/previous/Hover.app"
-    mv release/Hover.app "$stage/replaced.app"
+    diff -rq release/Sparky.app "$stage/previous/Sparky.app"
+    mv release/Sparky.app "$stage/replaced.app"
   fi
-  for file in release/Hover-macOS.zip release/Hover-macOS.dmg release/SHA256SUMS; do
+  for file in release/Sparky-macOS.zip release/Sparky-macOS.dmg release/SHA256SUMS; do
     if test -e "$file"; then mv "$file" "$previous/"; fi
   done
 fi
-mv "$app" "$stage/Hover-macOS.zip" release/
+mv "$app" "$stage/Sparky-macOS.zip" release/
 cd release
-shasum -a 256 Hover.app/Contents/MacOS/reflexdesk Hover-macOS.zip > SHA256SUMS
+shasum -a 256 Sparky.app/Contents/MacOS/reflexdesk Sparky-macOS.zip > SHA256SUMS
 shasum -a 256 -c SHA256SUMS

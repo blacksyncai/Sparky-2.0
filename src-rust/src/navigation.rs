@@ -229,7 +229,7 @@ pub fn requested_browser(goal: &str) -> Option<&'static str> {
 }
 
 static OPEN: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)^(?:(?:go )?open(?: up)?|go (?:to|on|onto)|visit|navigate to|launch|bring up|pull up|switch (?:over )?to|focus|show me|start) (?:the )?(.+)$").unwrap()
+    Regex::new(r"(?i)^(?:(?:go )?open(?: up)?|go (?:to|on|onto)|visit|navigate to|launch|bring up|pull up|switch (?:over )?to|focus|show me|take me to|bring me to|start) (?:the )?(.+)$").unwrap()
 });
 static PREFIX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)^(?:(?:(?:can|could|would) you |please |go ahead and |go (?:(?:ahead|out) and )?please |go and )+)").unwrap()
@@ -446,6 +446,17 @@ pub fn parse(input: &str) -> Option<Navigation> {
     }
     if !q.contains("://") && q.ends_with('?') && trimmed.len() != q.len() {
         q.pop();
+    }
+    // A destination always opens in a tab of its own.
+    static NEW_TAB_FIRST: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)^(?:open|open up|make|create|start|pull up|bring up) (?:a |another )?new tab,? (?:and |then |and then )(?P<rest>(?:go to|open|open up|visit|navigate to|pull up|bring up|search|google|look up) .+)$").unwrap()
+    });
+    static NEW_TAB_LAST: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)^(?P<rest>(?:go to|open|open up|visit|navigate to|pull up|bring up|launch) \S.*?) in (?:a |another )new tab$").unwrap()
+    });
+    for pattern in [&NEW_TAB_FIRST, &NEW_TAB_LAST] {
+        let rest = pattern.captures(&q).map(|m| m["rest"].to_owned());
+        q = rest.unwrap_or(q);
     }
     let browser = requested_browser(&q);
     if browser.is_some() {
@@ -791,6 +802,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_new_tab_with_a_destination_is_one_step() {
+        for (request, url) in [
+            ("Open YouTube in a new tab", "https://www.youtube.com/"),
+            (
+                "Open a new tab and go to YouTube",
+                "https://www.youtube.com/",
+            ),
+            (
+                "Hey, open up a new tab and go to blacksync.ai",
+                "https://blacksync.ai",
+            ),
+            ("Take me to Gmail", "https://mail.google.com/"),
+        ] {
+            assert_eq!(parse(request).unwrap().target(), url, "{request}");
+        }
+        for request in [
+            "Open every link in a new tab",
+            "Open the first result in a new tab",
+            "Open a new tab and go to YouTube then click Sign in",
+            "Open a new tab and tell me the weather",
+        ] {
+            assert!(parse(request).is_none(), "{request}");
+        }
+    }
+    #[test]
     fn bare_filenames_are_not_domains() {
         for name in ["budget.xlsx", "notes.txt", "invoice.zip", "draft.PDF"] {
             assert!(parse(&format!("open {name}")).is_none());
@@ -1007,18 +1043,17 @@ mod tests {
     fn a_site_name_without_a_search_verb_is_never_a_search() {
         for goal in [
             "open YouTube and pause the video",
-            "open YouTube in a new tab",
             "open YouTube on my second monitor",
             "go to YouTube and scroll down",
             "YouTube is not loading",
             "search YouTube for cats and pause the video",
-            "open Google in a new tab",
             "go to Google Maps and search for coffee",
             "Google is down",
         ] {
             assert!(parse(goal).is_none(), "{goal}");
         }
         for (goal, target) in [
+            ("open Google in a new tab", "https://www.google.com/"),
             ("open Google Maps", "https://www.google.com/maps"),
             (
                 "open Google Sheets",

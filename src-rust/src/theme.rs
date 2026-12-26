@@ -43,12 +43,12 @@ const ROLES: [(&str, &[&str]); 9] = [
 
 /// The built-in palettes, matching the `:root` blocks in `public/theme.css`.
 const LIGHT: [&str; 9] = [
-    "#ffffff", "#09101d", "#2468b5", "#b53226", "#27836c", "#e6c17c", "#f96b1a", "#a78bfa",
-    "#38bdf8",
+    "#ffffff", "#1c1512", "#b03e17", "#b01f3f", "#27836c", "#e6c17c", "#f96b1a", "#a78bfa",
+    "#fbb35c",
 ];
 const DARK: [&str; 9] = [
-    "#0f1622", "#eef3fa", "#6aa5ee", "#f0796d", "#4cc3a0", "#e9c47e", "#ff8b4d", "#b7a1ff",
-    "#5ccff8",
+    "#17120f", "#f7f2ec", "#f98a55", "#f5768a", "#4cc3a0", "#e9c47e", "#ff8b4d", "#b7a1ff",
+    "#fbbf77",
 ];
 
 /// WCAG 2.1 minimum for normal text.

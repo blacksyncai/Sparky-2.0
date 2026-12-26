@@ -4,12 +4,16 @@ import { MicCheck } from './mic-check.js'
 const results = {
   passed: 'Passed',
   auth: 'Check sign-in or the API key.',
+  cli_signed_out: 'CLI is missing or signed out. Sign in under Connections > Execution.',
+  server_offline: 'Local model server is not running. Start Ollama or LM Studio, or pick another model.',
+  model_not_found: 'Model not installed on your local server. Click List models in Connections > Execution.',
+  local_key_untested: 'Local server key not tested this session. Test it in Connections > API keys.',
   limited: 'Provider limit reached. Try later.',
   failed: 'No usable reply. Check the saved model and connection.',
   image_rejected: 'Image request rejected. Check the model and endpoint.',
   unexpected: 'Unexpected answer. This check did not pass.',
-  capture_failed: 'Could not verify the sample. Check Screen Recording and reopen Hover.',
-  unavailable: 'End any task or call, then reopen Check Hover.',
+  capture_failed: 'Could not verify the sample. Check Screen Recording and reopen Sparky.',
+  unavailable: 'End any task or call, then reopen Check Sparky.',
   silent: 'No sound detected. Check the input in Voice.',
   heard: 'Sound detected',
   mic_error: 'Check microphone access and the input in Voice.',
@@ -22,7 +26,7 @@ const row = (key, label, symbol, button = '') =>
   }</div>`
 
 export const setupDialog = () => `<dialog id="check-hover" aria-labelledby="setup-title">
-  <div class="panel-head"><h2 id="setup-title">Check Hover</h2><button class="soft" autofocus data-check="close">Done</button></div>
+  <div class="panel-head"><h2 id="setup-title">Check Sparky</h2><button class="soft" autofocus data-check="close">Done</button></div>
   <p class="hint" id="setup-info"></p>
   ${row('access', 'Desktop control', 'cursor-click', 'Desktop access')}
   ${row('capture', 'Screen sharing', 'monitor', 'Test capture')}
@@ -47,7 +51,7 @@ export function setupSummary(s, checks) {
   const provider = Object.hasOwn(providers, prefs.vessel) ? providers[prefs.vessel] : 'unknown'
   const mode = { drive: 'Safety', yolo: 'YOLO', guide: 'Guide', background: 'Read only', dry_run: 'Preview' }
   const lines = [
-    `Hover ${version} · ${platform}`,
+    `Sparky ${version} · ${platform}`,
     `${Object.hasOwn(mode, s.mode) ? mode[s.mode] : 'Unknown mode'} · ${provider}`,
     'Sharing · ' + sharing(prefs),
     'Desktop adapter · ' + (supports?.desktop_control ? 'available' : 'unavailable'),
@@ -93,7 +97,7 @@ export function setupChecks({ current, send, panel, refresh, notify }) {
     const s = current()
     if (revision !== s.settings_id) {
       dialog.close()
-      notify('Settings changed. Reopen Check Hover.')
+      notify('Settings changed. Reopen Check Sparky.')
       return
     }
     const { permissions: p, prefs, supports } = s
@@ -122,12 +126,12 @@ export function setupChecks({ current, send, panel, refresh, notify }) {
       !supports?.desktop_control
         ? 'Unavailable on this desktop.'
         : !p.accessibility
-          ? 'Allow Accessibility for this copy of Hover.'
+          ? 'Allow Accessibility for this copy of Sparky.'
           : p.monitor
             ? 'Accessibility available · Input listener running'
             : p.monitor_allowed
-              ? 'Accessibility available · Input listener offline. Restart Hover.'
-              : 'Accessibility available · Allow Input Monitoring for Hover.',
+              ? 'Accessibility available · Input listener offline. Quit and reopen Sparky, or remove and re-add Sparky in Input Monitoring.'
+              : 'Accessibility available · Allow Input Monitoring for Sparky.',
       enabled,
     )
     if (!sample) delete checks.capture

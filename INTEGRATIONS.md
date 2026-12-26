@@ -26,7 +26,7 @@ Start with one model for desktop and code requests. Add a voice service if you w
 | Use an existing subscription | ChatGPT via Codex or Claude via Claude Code | Model, or Decision 2 with a Google key | Text only, Fish Audio Live 3, Fish Realtime, Gemini Live 1, Gemini Live Duplex 1 or Gemini 4 Live | Optional |
 | Keep model requests on this computer | Local with **Device only** | Local model | Text only | Offline memory and local tools |
 | Keep planning local and use Google for controls | Local with **Device only** off | Decision 2 | Any configured voice | Optional |
-| Use a hosted endpoint | OpenAI API, Anthropic API, Gemini or a compatible HTTPS server | Model or Decision 2 | Any configured voice | Optional |
+| Use a hosted endpoint | OpenAI API, Anthropic API, Mistral API, Gemini or a compatible HTTPS server | Model or Decision 2 | Any configured voice | Optional |
 | Collect a public dataset without desktop input | Any online configuration | Direct Research tab or automatic routing | Optional | Firecrawl in the Research tab |
 | Connect a read-only monitor | Any | Unused | Unused | Local bridge with both optional scopes off. The stop tool remains available. |
 
@@ -80,7 +80,7 @@ Use a preset or enter the API base and model. **List models** reads the server's
 | Anthropic Messages | `/messages` | `/models` | Base64 image source |
 | Ollama native | `/api/chat` | `/api/tags` | Image array |
 
-Try `http://127.0.0.1:11434` for native Ollama or `http://127.0.0.1:1234/v1` for an LM Studio chat endpoint. The model must already be installed. Use a vision-capable model before enabling images. For a remote server use HTTPS. Save a key after selecting the intended API base, or bind `COMPATIBLE_API_KEY` with `COMPATIBLE_BASE_URL`. Changing the server or API path does not transfer its saved key.
+Try `http://127.0.0.1:11434` for native Ollama or `http://127.0.0.1:1234/v1` for an LM Studio chat endpoint. The model must already be installed. For reliable desktop planning, choose an instruction-following model with at least 7B parameters that supports structured JSON output (and vision if **Include window images** is enabled). Very small models such as `qwen3:0.6b` are useful for connection smoke tests but struggle with multi-step clicks. For a remote server use HTTPS. Save a key after selecting the intended API base, or bind `COMPATIBLE_API_KEY` with `COMPATIBLE_BASE_URL`. Changing the server or API path does not transfer its saved key.
 
 **Switching from Compatible API to Ollama**. Select **Local model** and the **Ollama** preset. Use **List models** even if the model ID is empty. Select an installed model and press **Test** to check for a text reply. Check image support separately. Local tests ignore unfinished Compatible API changes. Saving checks both addresses. To discard only the remote draft, choose **Undo Compatible API edits**. This leaves your local selection and stored keys alone.
 

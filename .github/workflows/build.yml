@@ -137,7 +137,7 @@ jobs:
           HOVER_SIGN_IDENTITY=- scripts/build-macos-app.sh --universal
           node scripts/pack-guard.mjs
           scripts/build-dmg.sh
-          node scripts/launch-smoke.mjs release/Hover.app/Contents/MacOS/reflexdesk --timeout 120
+          node scripts/launch-smoke.mjs release/Sparky.app/Contents/MacOS/reflexdesk --timeout 120
       - name: Create Windows installers and portable archive
         if: runner.os == 'Windows'
         shell: pwsh
@@ -148,9 +148,9 @@ jobs:
           New-Item -ItemType Directory -Force release, artifacts/portable
           Copy-Item "$bin/bundle/nsis/*.exe" release/
           if (Test-Path "$bin/bundle/msi/*.msi") { Copy-Item "$bin/bundle/msi/*.msi" release/ }
-          Copy-Item "$bin/reflexdesk.exe" artifacts/portable/Hover.exe
+          Copy-Item "$bin/reflexdesk.exe" artifacts/portable/Sparky.exe
           if (Test-Path "$bin/WebView2Loader.dll") { Copy-Item "$bin/WebView2Loader.dll" artifacts/portable/ }
-          Compress-Archive -Path 'artifacts/portable/*' -DestinationPath release/Hover-Windows-${{ matrix.arch }}.zip
+          Compress-Archive -Path 'artifacts/portable/*' -DestinationPath release/Sparky-Windows-${{ matrix.arch }}.zip
           node scripts/check-windows-release.mjs ${{ matrix.arch }}
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node scripts/pack-guard.mjs
@@ -219,7 +219,7 @@ jobs:
         with:
           name: signed-mac
           path: |
-            release/Hover-macOS.dmg
+            release/Sparky-macOS.dmg
             release/SHA256SUMS
             package.json
           if-no-files-found: error

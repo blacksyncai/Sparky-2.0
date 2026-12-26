@@ -74,6 +74,7 @@ const fixtures = (opts = 'light') => {
       claude_model: '',
       openai_model: 'gpt-4.1-mini',
       anthropic_model: 'claude-sonnet-4-6',
+      mistral_model: 'mistral-small-latest',
       compatible_protocol: 'chat',
       local_protocol: 'chat',
       local_json: true,
@@ -98,6 +99,7 @@ const fixtures = (opts = 'light') => {
       duplex_voice: 'Fola',
       mic: '',
       start_muted: false,
+      voice_silent: false,
       local_url: 'http://127.0.0.1:11434/v1',
       local_model: 'test',
       compatible_url: 'https://example.org/v1',
@@ -105,7 +107,7 @@ const fixtures = (opts = 'light') => {
     },
     can_reveal: true,
     permissions: { accessibility: true, capture: true, microphone: false, monitor: true },
-    keys: { google: true, fish: true, firecrawl: true, anthropic: false, openai: false, compatible: false },
+    keys: { google: true, fish: true, firecrawl: true, anthropic: false, openai: false, mistral: false, compatible: false },
     mode: 'drive',
     settings_id: 'start',
     state: 'idle',
@@ -284,6 +286,10 @@ const fixtures = (opts = 'light') => {
           })
         return { ok: true, ms: 84 }
       }
+      if (op === 'voice_silent') {
+        lab.state.prefs.voice_silent = data.on
+        return null
+      }
       if (op === 'enable_screen') {
         state.prefs.screen = data.screen
         state.prefs.pixels = data.pixels
@@ -301,7 +307,7 @@ const fixtures = (opts = 'light') => {
         fire('settings', state)
       }
       if (op === 'client_command')
-        return { command: '/Applications/Hover.app/Contents/MacOS/reflexdesk', args: ['mcp'] }
+        return { command: '/Applications/Sparky.app/Contents/MacOS/reflexdesk', args: ['mcp'] }
       if (op === 'phone') {
         if (data.action !== 'status' && data.action !== 'show') phone = data.action === 'start'
         return { active: phone, paired: false, port: 17214, code: data.action === 'show' ? 'ABCDEF123456' : null }
@@ -1092,7 +1098,7 @@ const run = async (engine) => {
           Object.assign(lab.state,lab.beforeChecks)
           lab.fire('settings',lab.state)
         })
-        checks.push(name + ' check Hover distinguishes text, images and input status, practice and stale settings')
+        checks.push(name + ' check Sparky distinguishes text, images and input status, practice and stale settings')
         const spaceCalls = (await calls('voice_toggle')).length
         await page.evaluate(() => document.activeElement?.blur())
         await page.keyboard.press('Space')
@@ -1459,7 +1465,7 @@ const run = async (engine) => {
         for (const format of ['desktop', 'editor', 'toml', 'command']) {
           await page.selectOption('#format-choice', format)
           const config = await page.inputValue('#config-text')
-          assert.match(config, /Hover.app/)
+          assert.match(config, /Sparky.app/)
           assert.doesNotMatch(config, /mock-session|[Tt]oken|17213/)
           if (format === 'desktop') {
             assert.deepEqual(JSON.parse(config).mcpServers.reflexdesk.args, ['mcp'])
@@ -1484,6 +1490,11 @@ const run = async (engine) => {
         assert.match(await page.innerText('#probe-result'), /401/)
         assert.equal((await calls('prefs')).length, saveCount)
         assert.equal(await page.inputValue('#vessel'), 'claude')
+        await page.selectOption('#planner', 'mistral')
+        assert.equal(await page.inputValue('#mistral_model'), 'mistral-small-latest')
+        assert.equal(await page.isVisible('#mistral_model'), true)
+        assert.equal(await page.isVisible('#planner-key'), true)
+        assert.equal(await page.isVisible('[data-action=models]'), true)
         await page.selectOption('#planner', 'local')
         await click('[data-preset=cliproxy]')
         assert.equal(await page.inputValue('#local_url'), 'http://127.0.0.1:8317/v1')
@@ -1581,7 +1592,7 @@ const run = async (engine) => {
         await click('[data-login=claude]')
         await click('#one-time summary')
         await snap('providers-sign-in')
-        const switched = 'Hover now uses Claude CLI, because Local was not ready. You can change this in Connections.'
+        const switched = 'Sparky now uses Claude CLI, because Local was not ready. You can change this in Connections.'
         await page.evaluate((notice) => { lab.loginNotice = notice }, switched)
         await page.fill('#sign-in-code', 'fixture')
         await click('[data-auth=code]')
@@ -1996,7 +2007,7 @@ const run = async (engine) => {
         assert.equal((await calls('run')).length, 0)
         // With access settled, setup moves on to a model that cannot answer yet.
         await page.evaluate(() => {
-          lab.state.needs = 'Hover could not read the saved Anthropic key. Allow access in your system credential store, then press Refresh in Connections'
+          lab.state.needs = 'Sparky could not read the saved Anthropic key. Allow access in your system credential store, then press Refresh in Connections'
           lab.fire('settings', lab.state)
         })
         await action('enable-screen')
@@ -2178,6 +2189,19 @@ const run = async (engine) => {
         assert((await calls('widget_size')).at(-1).data.reset)
         assert.equal(await page.inputValue('#bar-width'), '424')
         checks.push(name + ' widget drag, click, resize and reset')
+        assert.equal((await page.textContent('#widget-silent')).trim(), 'Talks back')
+        await page.click('#widget-silent')
+        await page.waitForFunction(() => document.querySelector('#widget-silent').textContent.trim() === 'Silent')
+        assert.deepEqual((await calls('voice_silent')).at(-1).data, { on: true })
+        assert.equal(await page.getAttribute('#widget-silent', 'aria-label'), 'Silent replies on')
+        const wide = page.viewportSize()
+        await page.setViewportSize({ width: 316, height: wide.height })
+        assert(await page.$eval('.width-setting', (row) => row.scrollWidth <= row.clientWidth), 'The silent switch fits the narrowest bar')
+        await snap('widget-silent-narrow')
+        await page.setViewportSize(wide)
+        await page.click('#widget-silent')
+        await page.waitForFunction(() => document.querySelector('#widget-silent').textContent.trim() === 'Talks back')
+        checks.push(name + ' silent replies toggle')
         const beforeChoices = (await calls('show')).length
         const beforeModelChoices = (await calls('select_model')).length
         for (const [field, value] of [
@@ -2274,7 +2298,7 @@ const run = async (engine) => {
           lab.fire('settings', lab.state)
         })
         assert.equal(await page.locator('#widget-banner [data-perm]').count(), 0)
-        assert.match(await page.innerText('#widget-banner'), /Restart Hover/)
+        assert.match(await page.innerText('#widget-banner'), /Restart Sparky/)
         assert.equal(await page.innerText('.status'), 'Reconnecting input')
         await snap('widget-reconnecting')
         await page.evaluate(() => {
@@ -2821,7 +2845,7 @@ const run = async (engine) => {
         await page.evaluate(() => lab.fire('review', {
           ...lab.card, nonce: 'scroll', label: 'Scroll 6 lines down', context: 'Google Chrome',
           details: 'Scroll 6 lines down\nGoogle Chrome',
-          reason: 'Hover read only part of this window. Check the action.', probability: 0,
+          reason: 'Sparky read only part of this window. Check the action.', probability: 0,
         }))
         assert.match(await page.innerText('#reason'), /only part of this window/)
         assert(await page.locator('#reason').evaluate(el => el.scrollHeight <= el.clientHeight + 1))
@@ -2831,7 +2855,7 @@ const run = async (engine) => {
         await page.evaluate(() => lab.fire('review', {
           ...lab.card, nonce: 'read-scroll', label: 'Scroll down and read both views', context: 'Google Chrome',
           details: 'Scroll 525 px down and read both views\nGoogle Chrome',
-          reason: 'Hover read only part of this window. Check the action.', probability: 0,
+          reason: 'Sparky read only part of this window. Check the action.', probability: 0,
         }))
         assert.match(await page.innerText('#action-title'), /read both views/)
         assert(await page.locator('#action-title').evaluate(el => el.scrollWidth <= el.clientWidth + 1))

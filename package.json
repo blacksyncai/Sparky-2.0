@@ -7,11 +7,12 @@
     "url": "https://github.com/promptadvisers/hover.git"
   },
   "private": true,
-  "version": "0.9.13",
+  "version": "0.9.14",
   "type": "module",
   "scripts": {
     "build": "node scripts/build.mjs",
     "dev": "npm run build && cargo run --manifest-path src-rust/Cargo.toml --bin reflexdesk",
+    "start": "npm run build && cargo run --locked --profile quick --manifest-path src-rust/Cargo.toml --bin reflexdesk",
     "test": "node --test scripts/*.test.mjs",
     "test:mcp": "cargo build --locked --manifest-path src-rust/Cargo.toml --bin guard_check --bin reflexdesk && node scripts/mcp-sdk.mjs",
     "audit:ui": "node scripts/audit.mjs",

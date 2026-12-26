@@ -80,7 +80,7 @@ These areas still need independent hands-on testing.
 | Tab batches on sites other than the fixtures; Safari, Arc, Brave, Edge, Firefox | **X.** Development used Chrome |
 | The overlay hit test under a commercial screen recorder | **X** for third-party recorders specifically; separate-process click-through and opaque layer-26 overlays are verified natively (`V18`) |
 | Desktop actions requested through Antigravity | **X.** The signed-in test covered the status tool only (`V20`). |
-| Notarized macOS builds and signed Windows installers | Not produced. Build from source, or expect Gatekeeper and SmartScreen prompts |
+| Signed Windows installers | Not produced. Build from source, or expect SmartScreen prompts. (macOS app and disk image releases from 0.8.12 onward are Developer ID signed and notarized in the protected release workflow.) |
 | Speed of saved workflows | Not measured. A saved workflow guides the planner. It does not skip model calls |
 
 ## Reproduce

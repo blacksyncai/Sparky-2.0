@@ -3072,7 +3072,7 @@ dialog dt {
   position: relative;
   isolation: isolate;
   contain: layout style paint;
-  filter: drop-shadow(0 1px 2px #0062b72b);
+  filter: drop-shadow(0 1px 2px #b8431a2b);
   transition: transform .2s var(--ease);
 }
 .iris i {
@@ -3080,7 +3080,7 @@ dialog dt {
   width: 68%;
   height: 100%;
   border-radius: 48%;
-  background: linear-gradient(150deg, #5ce1f8b8, #0b7cc5db 50%, #364feab8);
+  background: linear-gradient(150deg, #fbbf5cb8, #f97316db 50%, #d2522bb8);
   box-shadow: inset 0 .4px 1px #ffffff75;
 }
 .iris i:nth-child(2) { transform: rotate(60deg); }
@@ -3090,9 +3090,9 @@ dialog dt {
   position: absolute;
   border-radius: 50%;
 }
-.iris::before { inset: 4%; background: #70dfff96; filter: blur(2px); }
-.iris::after { inset: 9%; background: radial-gradient(ellipse at 36% 20%, #21cbecd9, #0077d8cc 65%, #344dff5c); }
-.iris svg { width: 56%; height: 56%; z-index: 1; fill: #152a54; filter: drop-shadow(0 1px .5px #c7ffff6b); }
+.iris::before { inset: 4%; background: #ffb06b96; filter: blur(2px); }
+.iris::after { inset: 9%; background: radial-gradient(ellipse at 36% 20%, #ffb347e6, #f97316e0 65%, #d2522ba8); }
+.iris svg { width: 56%; height: 56%; z-index: 1; fill: #fff; filter: drop-shadow(0 1px 1px #7a2a0a66); }
 button:hover > .iris { transform: scale(1.06); }
 .instrument.compact {
   border-radius: 0;
@@ -3262,6 +3262,15 @@ body[data-status='idle'] .sheet .latency, .sheet .latency:disabled, .sheet.expan
 .model-line .choice .ico { pointer-events: none; color: color-mix(in oklab, var(--theme-accent) 21%, color-mix(in oklab, var(--theme-foreground) 95%, var(--theme-background))); }
 .model-line .choice select:hover:not(:disabled) { color: color-mix(in oklab, var(--theme-accent) 18%, var(--theme-foreground)); background: var(--theme-background); }
 .model-line .choice select:disabled { opacity: 1; color: color-mix(in oklab, var(--theme-accent) 10%, color-mix(in oklab, var(--theme-foreground) 66%, var(--theme-background))); cursor: default; }
+.heard-line {
+  display: inline;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.voice-tool .heard-line {
+  display: block;
+  margin-top: 2px;
+}
 .sheet .widget-strip.lower { margin: auto 10px 0; height: 30px; gap: 4px; }
 .sheet .widget-strip .handle { color: color-mix(in oklab, var(--theme-accent) 19%, color-mix(in oklab, var(--theme-foreground) 63%, var(--theme-background))); margin: 0 -4px 0 -5px; }
 .sheet .widget-strip .handle .ico { pointer-events: none; }
@@ -4205,6 +4214,8 @@ body:not([data-status='idle']) .sheet .widget-strip :is(.console-link,.widget-co
 .logo { height:67px; padding-left:6px; gap:6px; margin-bottom:24px; }
 .logo .brand { width:40px;height:40px; border-radius:0; box-shadow:none; }
 .logo b {font-weight:630;letter-spacing:-.65px;font-size:19px}
+.logo b,.voice-brand b { line-height:1.1; }
+.logo b small,.voice-brand b small { display:block; margin-top:2px; font-size:11px; font-weight:500; letter-spacing:0; color:var(--muted); }
 nav button { color:color-mix(in oklab, var(--theme-accent) 26%, color-mix(in oklab, var(--theme-foreground) 72%, var(--theme-background))); height:38px; gap:11px; font-size:13.5px; font-weight:480; }
 nav button.active {
   color:color-mix(in oklab, var(--theme-accent) 75%, var(--theme-foreground)); background:color-mix(in oklab, var(--theme-background) 92.9%, transparent); font-weight:600;
@@ -4352,6 +4363,9 @@ nav button:hover:not(.active) {background:color-mix(in oklab, color-mix(in oklab
 .width-setting input:focus-visible {outline:2px solid color-mix(in oklab, var(--theme-accent) 75%, color-mix(in oklab, var(--theme-foreground) 63%, var(--theme-background)));outline-offset:6px}
 .width-setting output {font:11px var(--mono);color:color-mix(in oklab, var(--theme-accent) 34%, color-mix(in oklab, var(--theme-foreground) 68%, var(--theme-background)))}
 .width-setting button {padding:5px 8px;font-size:12px;color:color-mix(in oklab, var(--theme-accent) 82%, var(--theme-foreground));border-radius:8px}
+#widget-silent {flex:none;white-space:nowrap}
+#widget-silent[hidden] {display:none}
+@media (max-width:400px) {#widget-silent span {display:none}}
 .width-setting button:hover {background:color-mix(in oklab, color-mix(in oklab, var(--theme-accent) 37%, var(--theme-foreground)) 6.3%, transparent)}
 .instrument.resting > :not(.rest-entry,.rest-fold,.rest-mic,.screen-reader),
 .instrument.pebble > :not(.composer,.screen-reader),.instrument.pebble .composer > :not(.cursor-button) {display:none!important}
@@ -4374,9 +4388,9 @@ nav button:hover:not(.active) {background:color-mix(in oklab, color-mix(in oklab
 }
 .instrument.pebble .composer,.instrument.pebble .cursor-button {width:38px;height:38px;padding:0;display:flex;justify-content:center;align-items:center}
 .instrument.pebble .composer {min-height:0}
-.pebble .iris {width:30px;height:30px;opacity:.46;filter:drop-shadow(0 1px 2px #132f5640) saturate(.66);transition:opacity .2s,transform .18s,filter .18s}
-.pebble .cursor-button:hover .iris,.pebble .cursor-button:focus-visible .iris,.pebble.moving .iris {opacity:1;filter:drop-shadow(0 1px 2px #132f5650);transform:scale(1.15)}
-.pebble .iris svg {fill:#08234f;stroke:#def7ff;stroke-width:.7px}
+.pebble .iris {width:30px;height:30px;opacity:.46;filter:drop-shadow(0 1px 2px #5a240a40) saturate(.66);transition:opacity .2s,transform .18s,filter .18s}
+.pebble .cursor-button:hover .iris,.pebble .cursor-button:focus-visible .iris,.pebble.moving .iris {opacity:1;filter:drop-shadow(0 1px 2px #5a240a50);transform:scale(1.15)}
+.pebble .iris svg {fill:#fff}
 .compact .task-mark .iris {opacity:.82}
 @media(max-width:365px){.instrument .quick-mode {padding-inline:4px}.instrument:not(.compact) .composer{gap:2px}.instrument .bar-history{width:24px}}
 @media(prefers-reduced-transparency:reduce) {
@@ -4643,19 +4657,19 @@ body:is(.live, .voice-starting) #session[data-view='voice'] .welcome > .state { 
   display: block;
   overflow: hidden;
   border-radius: 18px;
-  color: #7dd3fc;
+  color: #fdba74;
   font-size: 12.5px;
   font-weight: 600;
   letter-spacing: 0.01em;
-  background: radial-gradient(ellipse at 50% 0%, #102442 0%, #09101d 64%, #060a14 100%);
-  border: 1px solid #38bdf833;
-  box-shadow: inset 0 1px 0 #bae6fd22, inset 0 -1px 0 #00000080, 0 8px 22px #09101d1c;
+  background: radial-gradient(ellipse at 50% 0%, #3b1c0e 0%, #1c1512 64%, #120c09 100%);
+  border: 1px solid #f9731633;
+  box-shadow: inset 0 1px 0 #fed7aa22, inset 0 -1px 0 #00000080, 0 8px 22px #1c15121c;
 }
 #session[data-view='voice'] .voice-output {
-  color: #d8b4fe;
-  background: radial-gradient(ellipse at 50% 100%, #1e133b 0%, #0c0a1c 64%, #070612 100%);
-  border-color: #a78bfa33;
-  box-shadow: inset 0 1px 0 #ddd6fe20, inset 0 -1px 0 #00000080, 0 8px 22px #0c0a1c1c;
+  color: #fcd34d;
+  background: radial-gradient(ellipse at 50% 100%, #33230a 0%, #1a140b 64%, #100c07 100%);
+  border-color: #f59e0b33;
+  box-shadow: inset 0 1px 0 #fef3c720, inset 0 -1px 0 #00000080, 0 8px 22px #1a140b1c;
 }
 .voice-channel span {
   position: absolute;

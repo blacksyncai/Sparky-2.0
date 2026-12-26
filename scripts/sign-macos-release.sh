@@ -10,12 +10,12 @@ trap 'echo "Mac signing failed on line $LINENO" >&2' ERR
 export -n MAC_P12_BASE64 MAC_P12_PASSWORD ASC_KEY_BASE64
 tmp=$(mktemp -d "$RUNNER_TEMP/hover.XXXXXXXX")
 # The build job records the exact archive and its universal executable.
-expected=$(awk '$2=="./Hover-macOS.zip" {print $1}' incoming/release/SHA256SUMS)
+expected=$(awk '$2=="./Sparky-macOS.zip" {print $1}' incoming/release/SHA256SUMS)
 [[ $expected =~ ^[a-f0-9]{64}$ ]]
-printf '%s  %s\n' "$expected" incoming/release/Hover-macOS.zip | shasum -a 256 -c -
+printf '%s  %s\n' "$expected" incoming/release/Sparky-macOS.zip | shasum -a 256 -c -
 mkdir "$tmp/unpack"
-ditto -x -k incoming/release/Hover-macOS.zip "$tmp/unpack"
-app="$tmp/unpack/Hover.app"
+ditto -x -k incoming/release/Sparky-macOS.zip "$tmp/unpack"
+app="$tmp/unpack/Sparky.app"
 [[ $(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist") = app.reflexdesk.desktop ]]
 [[ $(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist") = "$(plutil -extract version raw package.json)" ]]
 codesign --verify --strict --deep "$app"
@@ -72,9 +72,9 @@ notarize "$tmp/app.zip"
 staple "$app"
 spctl --assess --type execute --verbose "$app"
 mkdir -p release "$tmp/source"
-ditto "$app" "$tmp/source/Hover.app"
+ditto "$app" "$tmp/source/Sparky.app"
 ln -s /Applications "$tmp/source/Applications"
-disk=release/Hover-macOS.dmg
+disk=release/Sparky-macOS.dmg
 hdiutil create -quiet -volname Hover -srcfolder "$tmp/source" -fs HFS+ -format UDZO "$disk"
 codesign --sign "$identity" --keychain "$kc" --timestamp "$disk"
 notarize "$disk"
@@ -82,4 +82,4 @@ staple "$disk"
 codesign --verify --strict "$disk"
 hdiutil verify -quiet "$disk"
 spctl --assess --type open --context context:primary-signature --verbose "$disk"
-(cd release && shasum -a 256 Hover-macOS.dmg > SHA256SUMS)
+(cd release && shasum -a 256 Sparky-macOS.dmg > SHA256SUMS)

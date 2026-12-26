@@ -157,6 +157,10 @@ export function consoleUI(ctx) {
       showVoiceTools()
       chooseLog('speech')
       showSpeech()
+    } else if (name === 'session' && panel === 'activity') {
+      $('.starters').hidden = true
+      $('.timeline').hidden = false
+      chooseLog('actions')
     } else if (name === 'session' && log === 'speech') showSpeech()
     if (name === 'connections') {
       config.panel(panel === 'check' ? 'permissions' : panel || undefined)
@@ -178,7 +182,7 @@ export function consoleUI(ctx) {
       protect(null, find)
     }
   }
-  const checkButton = '<button type="button" class="soft" data-tab="connections" data-destination="check">Check Hover</button>'
+  const checkButton = '<button type="button" class="soft" data-tab="connections" data-destination="check">Check Sparky</button>'
   let visibleError = ''
   function answer(text, extra = {}) {
     const box = $('#answer')
@@ -252,7 +256,7 @@ export function consoleUI(ctx) {
   function stepSummary(e) {
     const repeated =
       e.message?.toLowerCase() === e.phase || (visibleError === e.req_id && e.phase === 'stopped')
-    const summary = [repeated ? '' : e.phase, e.reason].filter(Boolean).join(' · ')
+    const summary = [repeated ? '' : e.phase, e.app, e.reason].filter(Boolean).join(' · ')
     if (e.phase === 'blocked' && e.message === 'Untrusted instructions detected' &&
         e.reason === 'Control label or context · skipping a safety check')
       return summary + '. Check permission menus and chat panels. Keep safety checks on.'
@@ -318,7 +322,7 @@ export function consoleUI(ctx) {
             const divider = earlier ? '<div class="voice-history">Earlier calls</div>' : ''
             const line =
               t.role === 'tool'
-                ? `<div class="speech-line receipt" data-tone="${t.tone}"><span>Hover</span><p>${t.firecrawl ? fireIcon : icon(t.glyph)}${safe(t.text)}</p></div>`
+                ? `<div class="speech-line receipt" data-tone="${t.tone}"><span>Sparky</span><p>${t.firecrawl ? fireIcon : icon(t.glyph)}${safe(t.text)}${t.heard ? `<small class="heard-line"> · Heard “${safe(t.heard)}”</small>` : ''}</p></div>`
                 : `<div class="speech-line" data-speaker="${t.role}"><span>${t.role === 'user' ? 'You' : t.interrupted ? 'Interrupted' : 'Assistant'}</span>${t.role === 'user' ? `<p>${safe(t.text)}</p>` : `<div class="markdown-message">${mdHtml(t, t.text)}</div>`}</div>`
             return divider + line
           })
@@ -340,12 +344,13 @@ export function consoleUI(ctx) {
     count.hidden = !rows.length
     count.textContent = rows.length
     $('#voice-tool-list').innerHTML = rows.length
-      ? rows.map(({ name, title, status, detail, tone, panel, check }) => {
+      ? rows.map(({ name, title, status, heard, detail, tone, panel, check }) => {
           const symbol = name === 'research_with_firecrawl' ? fireIcon : icon(toolIcons.get(name) || 'wrench')
           return `<article class="voice-tool" data-tone="${tone}">
             <span class="tool-symbol">${symbol}</span>
             <div class="tool-summary">
               <div><b>${safe(title)}</b><span>${safe(status)}</span></div>
+              ${heard ? `<small class="heard-line">Heard “${safe(heard)}”</small>` : ''}
               ${detail ? `<p>${safe(detail)}</p>` : ''}
               ${panel ? `<button type="button" data-tab="${panel}">Open ${panel === 'research' ? 'Research' : 'Studio'}${icon('arrow-right')}</button>` : ''}
               ${check && !inCall ? checkButton : ''}
@@ -357,7 +362,7 @@ export function consoleUI(ctx) {
             <img src="./brand.svg" alt="">
             ${['globe', 'image-square', 'cursor-click', 'stack'].map((glyph) => `<span>${icon(glyph)}</span>`).join('')}
           </div>
-          <p>When Hover uses a tool, you’ll see its progress and results here.</p>
+          <p>When Sparky uses a tool, you’ll see its progress and results here.</p>
         </div>`
   }
   function trackVoiceTool(event) {
@@ -374,7 +379,11 @@ export function consoleUI(ctx) {
     const check = status === 'Stopped' && ['inspect_screen', 'run_desktop_task'].includes(event.name) &&
       ['accessibility', 'monitor_offline', 'input_monitoring', 'screen_context', 'screen_recording',
         'screen_capture_failed', 'screen_model_image', 'screen_model_no_image', 'screen_model_text', 'model_timeout'].includes(event.receipt)
-    voiceTools.set(key, { name: event.name, title, status, check, detail: line?.text, tone: line?.tone || 'working', panel })
+    const heard =
+      typeof event.summary === 'string' && event.summary.trim() && event.summary.length <= 120
+        ? event.summary.trim()
+        : voiceTools.get(key)?.heard || ''
+    voiceTools.set(key, { name: event.name, title, status, heard, check, detail: line?.text, tone: line?.tone || 'working', panel })
     if (voiceTools.size > 30) voiceTools.delete(voiceTools.keys().next().value)
     showVoiceTools()
   }
@@ -495,7 +504,7 @@ export function consoleUI(ctx) {
     if (!matches.length) {
       list.innerHTML = query
         ? '<p class="hint">No matching workflows.</p>'
-        : '<p class="hint">No saved workflows yet. After a completed task, ask Hover to remember how it did it.</p>'
+        : '<p class="hint">No saved workflows yet. After a completed task, ask Sparky to remember how it did it.</p>'
       return
     }
     const steps = (sequence) =>

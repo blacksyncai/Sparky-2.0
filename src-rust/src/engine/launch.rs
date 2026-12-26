@@ -207,7 +207,7 @@ impl Run<'_> {
             );
             ensure!(
                 engine.device.permissions().accessibility,
-                "Allow Accessibility for Hover to place the window"
+                "Allow Accessibility for Sparky to place the window"
             );
             if web {
                 let dev = engine.device.clone();

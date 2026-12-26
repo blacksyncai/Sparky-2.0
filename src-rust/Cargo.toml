@@ -1,6 +1,6 @@
 [package]
 name = "reflexdesk"
-version = "0.9.13"
+version = "0.9.14"
 edition = "2021"
 rust-version = "1.95"
 description = "Voice and desktop controls with local action review"
@@ -71,6 +71,14 @@ windows = {version="0.62",features=[
 name = "reflexdesk"
 path = "src/main.rs"
 required-features = ["desktop"]
+
+# Runs at close to release speed without the long final link. `npm start` uses it.
+[profile.quick]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true
+panic = "unwind"
 
 [profile.release]
 strip = true

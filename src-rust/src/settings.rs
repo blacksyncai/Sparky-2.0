@@ -96,6 +96,7 @@ pub async fn request(req: RequestBuilder, provider: &str) -> Result<Value> {
         let why = match code {
             400 if wrong_key => "Google did not accept this API key. Update it in Connections",
             401 if provider == "Anthropic API" => "Update the Anthropic API key in Connections, or choose Claude subscription to use your CLI sign-in",
+            401 if provider == "OpenAI API" => "Update the OpenAI API key in Connections, or choose Codex (ChatGPT) to use your CLI sign-in",
             401 | 403 => "Check your credentials or access",
             402 => "Check available credit",
             429 => "Rate limited, try again later",
@@ -158,6 +159,7 @@ pub enum Vessel {
     Local,
     Compatible,
     Openai,
+    Mistral,
 }
 #[derive(Debug, Default, Copy, Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -181,6 +183,7 @@ pub enum Protocol {
 }
 
 pub const ROUTER_BASE: &str = "https://openrouter.ai/api/v1";
+pub const MISTRAL_BASE: &str = "https://api.mistral.ai/v1";
 pub const LOCAL_BASE: &str = "http://127.0.0.1:11434/v1";
 
 /// Normalize a pasted root or request URL before choosing its credential.
@@ -334,6 +337,7 @@ pub struct Prefs {
     pub claude_model: String,
     pub openai_model: String,
     pub anthropic_model: String,
+    pub mistral_model: String,
     pub local_protocol: Protocol,
     pub compatible_protocol: Protocol,
     pub local_json: bool,
@@ -350,6 +354,8 @@ pub struct Prefs {
     pub mic: String,
     pub direct_mic: bool,
     pub start_muted: bool,
+    /// Listen and act without speaking back. Replies stay on screen.
+    pub voice_silent: bool,
     pub onboarded: bool,
     pub control_mode: crate::model::Mode,
     pub workspace: bool,
@@ -380,6 +386,7 @@ impl Default for Prefs {
             claude_model: String::new(),
             openai_model: "gpt-4.1-mini".into(),
             anthropic_model: "claude-sonnet-4-6".into(),
+            mistral_model: "mistral-small-latest".into(),
             local_protocol: Protocol::Chat,
             compatible_protocol: Protocol::Chat,
             local_json: true,
@@ -396,6 +403,7 @@ impl Default for Prefs {
             mic: String::new(),
             direct_mic: false,
             start_muted: false,
+            voice_silent: false,
             onboarded: false,
             control_mode: crate::model::Mode::Drive,
             workspace: false,
@@ -421,6 +429,7 @@ impl Prefs {
             }
             Vessel::Openai => ("OpenAI API", &self.openai_model),
             Vessel::Anthropic => ("Anthropic API", &self.anthropic_model),
+            Vessel::Mistral => ("Mistral API", &self.mistral_model),
             Vessel::Local => ("Local", &self.local_model),
             Vessel::Compatible => ("Compatible API", &self.compatible_model),
         };
@@ -442,6 +451,7 @@ impl Prefs {
             Vessel::Claude => &mut self.claude_model,
             Vessel::Openai => &mut self.openai_model,
             Vessel::Anthropic => &mut self.anthropic_model,
+            Vessel::Mistral => &mut self.mistral_model,
             Vessel::Local => &mut self.local_model,
             Vessel::Compatible => &mut self.compatible_model,
             Vessel::Gemini | Vessel::Carbon => {
@@ -454,7 +464,7 @@ impl Prefs {
     pub fn require_network(&self) -> Result<()> {
         ensure!(
             !self.local_only,
-            "Device only is on. Turn it off in Providers to contact a cloud service."
+            "Device only is on. Turn it off in Connections to contact a cloud service."
         );
         Ok(())
     }
@@ -488,6 +498,7 @@ impl Prefs {
         for name in [
             &self.openai_model,
             &self.anthropic_model,
+            &self.mistral_model,
             &self.local_model,
             &self.compatible_model,
         ] {
@@ -527,12 +538,13 @@ impl Prefs {
         Ok(())
     }
 }
-pub const SERVICES: [&str; 7] = [
+pub const SERVICES: [&str; 8] = [
     "google",
     "fish",
     "firecrawl",
     "anthropic",
     "openai",
+    "mistral",
     "compatible",
     "local",
 ];
@@ -815,6 +827,7 @@ impl Keys {
             ("fish", &["FISH_API_KEY", "FISH_AUDIO_API_KEY"]),
             ("anthropic", &["ANTHROPIC_API_KEY"]),
             ("openai", &["OPENAI_API_KEY"]),
+            ("mistral", &["MISTRAL_API_KEY"]),
             ("compatible", &["COMPATIBLE_API_KEY"]),
             ("local", &["LOCAL_API_KEY"]),
             ("openrouter", &["OPENROUTER_API_KEY"]),
@@ -963,10 +976,23 @@ impl Keys {
             })
     }
     pub fn need(&self, n: &str) -> Result<&str> {
+        let label = match n {
+            "google" => "a Google AI",
+            "fish" => "a Fish Audio",
+            "firecrawl" => "a Firecrawl",
+            "anthropic" => "an Anthropic",
+            "openai" => "an OpenAI",
+            "mistral" => "a Mistral",
+            "compatible" => "a Compatible API",
+            "local" => "a local server",
+            "openrouter" => "an OpenRouter",
+            "claude" => "a Claude OAuth",
+            _ => n,
+        };
         self.values
             .get(n)
             .map(|s| s.as_str())
-            .ok_or_else(|| anyhow!("Connect {n} in Connections"))
+            .ok_or_else(|| anyhow!("Add {label} key in Connections"))
     }
     pub fn save(n: &str, s: &str, p: &Prefs) -> Result<Self> {
         ensure!(
@@ -981,7 +1007,7 @@ impl Keys {
             n.to_owned()
         };
         vault::set(&key, s)
-            .map_err(|_| anyhow!("Your system credential store refused this change. Allow access for Hover, then try again"))?;
+            .map_err(|_| anyhow!("Your system credential store refused this change. Allow access for Sparky, then try again"))?;
         Self::for_prefs(true, p)
     }
 }
@@ -1040,6 +1066,10 @@ pub fn save_prefs(dir: &Path, p: &Prefs, keys: &Keys) -> Result<()> {
     crate::guard::set_incognito_shield(p.incognito_shield);
     Ok(())
 }
+/// Shown neutrally while Hover waits for the OS credential store at launch.
+pub const KEYCHAIN_WAIT: &str =
+    "Waiting for system credential store access. Check for a macOS Keychain prompt behind other windows.";
+
 pub fn load_prefs_and_keys(dir: &Path, use_vault: bool) -> (Prefs, Keys) {
     if let Some(p) = saved_prefs(dir) {
         crate::guard::set_incognito_shield(p.incognito_shield);
@@ -1050,6 +1080,45 @@ pub fn load_prefs_and_keys(dir: &Path, use_vault: bool) -> (Prefs, Keys) {
     let prefs = load_prefs(dir, &keys);
     crate::guard::set_incognito_shield(prefs.incognito_shield);
     (prefs, keys)
+}
+
+/// Load preferences and saved keys without blocking UI startup indefinitely if
+/// the OS credential store raises a hidden authorization prompt. When `budget`
+/// elapses, returns an empty `Keys` placeholder and the channel carrying the
+/// eventual vault result; callers must block provider/voice calls until done.
+pub fn load_prefs_and_keys_within(
+    dir: PathBuf,
+    use_vault: bool,
+    budget: Duration,
+) -> (
+    Prefs,
+    Keys,
+    Option<std::sync::mpsc::Receiver<(Prefs, Keys)>>,
+) {
+    if !use_vault {
+        let (prefs, keys) = load_prefs_and_keys(&dir, false);
+        return (prefs, keys, None);
+    }
+    let fallback_dir = dir.clone();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let loaded = load_prefs_and_keys(&dir, true);
+        let _ = tx.send(loaded);
+    });
+    match rx.recv_timeout(budget) {
+        Ok((prefs, keys)) => (prefs, keys, None),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            let empty = Keys::default();
+            let prefs =
+                saved_prefs(&fallback_dir).unwrap_or_else(|| load_prefs(&fallback_dir, &empty));
+            crate::guard::set_incognito_shield(prefs.incognito_shield);
+            (prefs, empty, Some(rx))
+        }
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+            let (prefs, keys) = load_prefs_and_keys(&fallback_dir, false);
+            (prefs, keys, None)
+        }
+    }
 }
 pub fn load_prefs(dir: &Path, keys: &Keys) -> Prefs {
     saved_prefs(dir).unwrap_or_else(|| {
@@ -1069,6 +1138,8 @@ pub fn load_prefs(dir: &Path, keys: &Keys) -> Prefs {
                 p.vessel = Vessel::Compatible;
                 p.compatible_url = ROUTER_BASE.into();
                 p.compatible_protocol = Protocol::Chat;
+            } else if keys.present("mistral") {
+                p.vessel = Vessel::Mistral;
             } else if keys.present("compatible") {
                 p.vessel = Vessel::Compatible;
             } else if keys.present("local") {
@@ -1250,6 +1321,7 @@ mod tests {
             (Vessel::Claude, "opus"),
             (Vessel::Openai, "gpt-4.1"),
             (Vessel::Anthropic, "claude-sonnet-4-6"),
+            (Vessel::Mistral, "mistral-medium-latest"),
             (Vessel::Local, "qwen3:8b"),
             (Vessel::Compatible, "org/model"),
         ] {
@@ -1330,6 +1402,7 @@ mod tests {
         assert!(p.screen && !p.reflex && p.onboarded);
         assert_eq!(p.voice, Speech::Gemini);
         assert!(!p.start_muted);
+        assert!(!p.voice_silent);
         assert_eq!(p.local_protocol, Protocol::Chat);
     }
     #[test]
@@ -1433,6 +1506,7 @@ mod tests {
             ("openai", Vessel::Openai),
             ("anthropic", Vessel::Anthropic),
             ("openrouter", Vessel::Compatible),
+            ("mistral", Vessel::Mistral),
             ("claude", Vessel::Claude),
             ("local", Vessel::Local),
         ] {
@@ -1461,5 +1535,47 @@ mod tests {
             },
         );
         assert_eq!(fish_prefs.voice, Speech::FishRealtime);
+    }
+
+    #[tokio::test]
+    async fn openai_and_anthropic_401_distinguish_subscription_and_api_key() {
+        use axum::{http::StatusCode, routing::get, Router};
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", socket.local_addr().unwrap());
+        let app = Router::new().route("/401", get(|| async { StatusCode::UNAUTHORIZED }));
+        let server = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+        let openai = request(http().get(format!("{url}/401")), "OpenAI API")
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            openai.contains("OpenAI API key") && openai.contains("Codex"),
+            "{openai}"
+        );
+        let anthropic = request(http().get(format!("{url}/401")), "Anthropic API")
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            anthropic.contains("Anthropic API key") && anthropic.contains("Claude subscription"),
+            "{anthropic}"
+        );
+        assert!(
+            !KEYCHAIN_WAIT.to_ascii_lowercase().contains("always allow"),
+            "Keychain prompt guidance must remain neutral"
+        );
+        let offline = Prefs {
+            local_only: true,
+            vessel: Vessel::Local,
+            reflex: false,
+            voice: Speech::Text,
+            ..Default::default()
+        };
+        let err = offline.require_network().unwrap_err().to_string();
+        assert!(
+            err.contains("Connections") && !err.contains("Providers"),
+            "{err}"
+        );
+        server.abort();
     }
 }

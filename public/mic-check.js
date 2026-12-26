@@ -49,12 +49,18 @@ export class MicCheck {
       test.source = test.context.createMediaStreamSource(stream)
       test.meter = speechAnalyser(test.context, 10)
       test.source.connect(test.meter.node)
-      let heard = false
-      const result = () => heard ? 'Sound detected. Microphone test finished.' :
-        'No sound detected. Check the input volume and mute switch.'
+      let heard = false,
+        peak = 0
+      const result = () =>
+        heard
+          ? 'Sound detected. Microphone test finished.'
+          : peak >= 0.008
+            ? 'Very quiet input detected. Raise input gain or try Direct input in Voice settings.'
+            : 'No sound detected. Check the input volume and mute switch.'
       const read = () => {
         if (this.test !== test) return
         const level = test.meter.level()
+        if (level > peak) peak = level
         heard ||= level >= 0.05
         this.update({ active: true, message: heard ? 'Sound detected' : 'Speak into your microphone…', level })
       }
@@ -66,7 +72,7 @@ export class MicCheck {
       if (this.test !== test) return
       const denied = ['NotAllowedError', 'SecurityError'].includes(error.name)
       const missing = ['OverconstrainedError', 'NotFoundError', 'DevicesNotFoundError'].includes(error.name)
-      this.stop(denied ? 'Allow microphone access for Hover, then try again.' :
+      this.stop(denied ? 'Allow microphone access for Sparky, then try again.' :
         missing ? 'Microphone unavailable. Choose a different input.' :
           'Could not start the microphone. Check your sound settings.', denied)
     }

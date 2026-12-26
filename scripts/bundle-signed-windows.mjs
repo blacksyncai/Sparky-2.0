@@ -21,7 +21,7 @@ for (const path of ['Cargo.toml', 'Cargo.lock', 'build.rs', 'Info.plist', 'capab
 const out = join(stage, 'target')
 const bin = join(out, target, 'release')
 const version = JSON.parse(readFileSync('package.json')).version
-const name = 'Hover_' + version + '_' + arch + '-setup.exe'
+const name = 'Sparky_' + version + '_' + arch + '-setup.exe'
 mkdirSync(bin, { recursive: true })
 copyFileSync(binary, join(bin, 'reflexdesk.exe'))
 execFileSync(process.execPath, [cli, 'bundle', '--bundles', 'nsis', '--target', target, '--ci',

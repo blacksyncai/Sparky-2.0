@@ -410,7 +410,7 @@ impl Codex {
             reader,
             completions: vec![],
         };
-        session.request(1,"initialize",json!({"clientInfo":{"name":"reflexdesk","title":"Hover","version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":false}})).await?;
+        session.request(1,"initialize",json!({"clientInfo":{"name":"reflexdesk","title":"Sparky","version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":false}})).await?;
         session.send(json!({"method":"initialized"})).await?;
         Ok(session)
     }

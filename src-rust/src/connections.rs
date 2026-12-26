@@ -24,9 +24,13 @@ pub(crate) fn needs(p: &Prefs, k: &Keys) -> String {
         if k.present(service) {
             String::new()
         } else if k.blocked(service) {
-            format!("Hover could not read the saved {name} key. Allow access in your system credential store, then press Refresh in Connections")
+            format!("Sparky could not read the saved {name} key. Allow access in your system credential store, then press Refresh in Connections")
         } else {
-            let article = if name == "Google" { "a" } else { "an" };
+            let article = if matches!(name, "Google" | "Mistral") {
+                "a"
+            } else {
+                "an"
+            };
             format!("Add {article} {name} API key, or choose another model in Connections")
         }
     };
@@ -35,6 +39,7 @@ pub(crate) fn needs(p: &Prefs, k: &Keys) -> String {
         Vessel::Gemini | Vessel::Carbon => key("google", "Google"),
         Vessel::Openai => key("openai", "OpenAI"),
         Vessel::Anthropic => key("anthropic", "Anthropic"),
+        Vessel::Mistral => key("mistral", "Mistral"),
         Vessel::Codex if missing("codex") => {
             "Install the Codex command line tool, or choose another model in Connections".into()
         }
@@ -66,6 +71,7 @@ fn vessel_for(service: &str) -> Option<Vessel> {
         "google" => Vessel::Gemini,
         "openai" => Vessel::Openai,
         "anthropic" => Vessel::Anthropic,
+        "mistral" => Vessel::Mistral,
         "compatible" => Vessel::Compatible,
         _ => return None,
     })
@@ -140,7 +146,7 @@ impl Connections {
             "Keep credentials out of preferences"
         );
         settings::save_prefs(&rt.dir, &p, &next)?;
-        *rt.keys.write().unwrap() = next;
+        rt.replace_keys(next);
         if p != (Prefs {
             theme: p.theme,
             fish_voice: p.fish_voice.clone(),
@@ -169,7 +175,7 @@ impl Connections {
             return None;
         }
         let message = format!(
-            "Hover now uses {}, because {} was not ready. You can change this in Connections.",
+            "Sparky now uses {}, because {} was not ready. You can change this in Connections.",
             next.executor(),
             now.executor()
         );
@@ -259,7 +265,7 @@ impl Connections {
                 } else {
                     Keys::for_prefs(self.vault, &p)?
                 };
-                *rt.keys.write().unwrap() = next;
+                rt.replace_keys(next);
                 self.invalidate_caches();
                 rt.clear_chat();
                 rt.event("settings", rt.snapshot());
@@ -283,6 +289,7 @@ impl Connections {
                 // End an earlier grant before a new test or removal, even
                 // if the server is now unreachable or the vault fails.
                 if rt.keys.write().unwrap().disable_local() {
+                    rt.bump_keys_rev();
                     rt.clear_chat();
                     rt.event("settings", rt.snapshot());
                 }
@@ -320,7 +327,7 @@ impl Connections {
                     }
                     _ => bail!("Unknown local key action"),
                 };
-                *rt.keys.write().unwrap() = next;
+                rt.replace_keys(next);
                 self.invalidate_caches();
                 rt.clear_chat();
                 rt.event("settings", rt.snapshot());
@@ -448,15 +455,39 @@ impl Connections {
                 if p.vessel != Vessel::Local {
                     p.require_network()?;
                 }
+                rt.require_keys_ready()?;
                 let k = self.keys(rt, &p)?;
                 let required = match p.vessel {
                     Vessel::Openai => Some("openai"),
                     Vessel::Anthropic => Some("anthropic"),
+                    Vessel::Mistral => Some("mistral"),
                     Vessel::Gemini | Vessel::Carbon => Some("google"),
                     _ => None,
                 };
                 if required.is_some_and(|key| k.need(key).is_err()) {
                     return Ok(json!({"status":"auth"}));
+                }
+                if p.vessel == Vessel::Local {
+                    let base = settings::api_base(&p.local_url, true, p.local_protocol)?;
+                    if !crate::endpoint::listening(&base) {
+                        return Ok(json!({"status":"server_offline"}));
+                    }
+                    if k.local_key(&base).is_some() && k.tested_local_key(&p).is_none() {
+                        return Ok(json!({"status":"local_key_untested"}));
+                    }
+                }
+                if matches!(p.vessel, Vessel::Codex | Vessel::Claude) {
+                    let cli_name = if p.vessel == Vessel::Codex {
+                        "codex"
+                    } else {
+                        "claude"
+                    };
+                    if let Ok(account) = Account::from_prefs(cli_name, &p) {
+                        let auth = account.status(&k).await;
+                        if !auth.signed_in() {
+                            return Ok(json!({"status":"cli_signed_out"}));
+                        }
+                    }
                 }
                 let result = match test {
                     "text" => {
@@ -472,12 +503,27 @@ impl Connections {
                 let status = match result {
                     Ok(true) => "passed",
                     Ok(false) => "unexpected",
-                    Err(e) => match settings::failed_status(&e) {
-                        Some(401 | 403) => "auth",
-                        Some(429) => "limited",
-                        Some(400 | 404 | 415 | 422) if test == "vision" => "image_rejected",
-                        _ => "failed",
-                    },
+                    Err(e) => {
+                        let msg = e.to_string();
+                        match settings::failed_status(&e) {
+                            Some(401 | 403) => "auth",
+                            Some(429) => "limited",
+                            Some(404) if test == "text" && p.vessel == Vessel::Local => {
+                                "model_not_found"
+                            }
+                            Some(400 | 404 | 415 | 422) if test == "vision" => "image_rejected",
+                            _ if msg.contains("Sign in")
+                                || msg.contains("sign-in expired")
+                                || msg.contains("Install the") =>
+                            {
+                                "cli_signed_out"
+                            }
+                            _ if p.vessel == Vessel::Local && msg.contains("could not connect") => {
+                                "server_offline"
+                            }
+                            _ => "failed",
+                        }
+                    }
                 };
                 return Ok(json!({"status":status}));
             }
@@ -518,9 +564,11 @@ impl Connections {
                                 list
                             }
                         }
-                        Vessel::Local | Vessel::Compatible | Vessel::Openai | Vessel::Anthropic => {
-                            Target::new(&p, &k)?.models(&rt.http, &k).await?
-                        }
+                        Vessel::Local
+                        | Vessel::Compatible
+                        | Vessel::Openai
+                        | Vessel::Anthropic
+                        | Vessel::Mistral => Target::new(&p, &k)?.models(&rt.http, &k).await?,
                         _ => bail!("This provider uses its own model list"),
                     };
                     return Ok(json!({"models":models,"provider":p.vessel}));
@@ -592,6 +640,12 @@ mod tests {
         };
         assert!(needs(&router, &Keys::default()).contains("OpenRouter"));
         assert_eq!(needs(&router, &Keys::with("openrouter")), "");
+        let mistral = Prefs {
+            vessel: Vessel::Mistral,
+            ..Default::default()
+        };
+        assert!(needs(&mistral, &Keys::with("openai")).starts_with("Add a Mistral API key"));
+        assert_eq!(needs(&mistral, &Keys::with("mistral")), "");
         let gemini = Prefs::default();
         assert!(needs(&gemini, &Keys::default()).starts_with("Add a Google API key"));
         assert!(needs(&gemini, &Keys::with_blocked("google")).contains("could not read"));
@@ -677,5 +731,113 @@ mod tests {
         ] {
             assert!(!ready(s))
         }
+    }
+
+    #[tokio::test]
+    async fn keychain_wait_blocks_sessions_and_preserves_user_edits_on_completion() {
+        let dir = tempfile::tempdir().unwrap();
+        let initial_prefs = Prefs::default();
+        let (rt, events) = runtime(dir.path(), initial_prefs.clone(), Keys::default());
+        rt.set_keychain_wait(true);
+        assert!(rt.keychain_waiting());
+        assert!(rt.session().is_err());
+        assert!(rt.require_keys_ready().is_err());
+        assert_eq!(rt.snapshot()["keychain_wait"], true);
+        assert_eq!(rt.snapshot()["needs"], "");
+        // Mode selection stays responsive while waiting for Keychain.
+        assert!(rt.select_mode(crate::model::Mode::Drive, false).is_ok());
+
+        // Case 1: No user edits while waiting -> delayed vault keys apply cleanly.
+        let rev0 = rt.keys_rev();
+        rt.complete_keychain_load(
+            Prefs {
+                vessel: Vessel::Openai,
+                ..Prefs::default()
+            },
+            Keys::with("openai"),
+            rev0,
+            &initial_prefs,
+        )
+        .await;
+        assert!(!rt.keychain_waiting());
+        assert!(rt.session().is_ok());
+        assert!(rt.secrets().present("openai"));
+        assert_eq!(rt.preferences().vessel, Vessel::Openai);
+        assert!(events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(kind, v)| kind == "settings" && v["keychain_wait"] == false));
+
+        // Case 2: User edits keys while waiting -> stale Keychain snapshot cannot clobber them.
+        rt.set_keychain_wait(true);
+        let rev_before = rt.keys_rev();
+        rt.replace_keys(Keys::with("anthropic"));
+        assert!(rt.keys_rev() > rev_before);
+        let stale_keys = Keys::with("google");
+        rt.complete_keychain_load(Prefs::default(), stale_keys, rev_before, &rt.preferences())
+            .await;
+        assert!(!rt.keychain_waiting());
+        assert!(rt.secrets().present("anthropic"));
+        assert!(!rt.secrets().present("google"));
+    }
+
+    #[tokio::test]
+    async fn check_hover_distinguishes_offline_local_server_untested_key_and_missing_model() {
+        use axum::{http::StatusCode, routing::post, Router};
+        let panel = Connections::new(false);
+        let dir = tempfile::tempdir().unwrap();
+        let offline = stranded();
+        let (rt, _) = runtime(dir.path(), offline.clone(), Keys::default());
+        let expected = signature(&offline);
+        let res = panel
+            .handle(
+                &rt,
+                "check_hover",
+                json!({"expected":expected,"test":"text"}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res["status"], "server_offline");
+
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/v1", socket.local_addr().unwrap());
+        let app = Router::new().route(
+            "/v1/chat/completions",
+            post(|| async { StatusCode::NOT_FOUND }),
+        );
+        let server = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+        let local_prefs = Prefs {
+            vessel: Vessel::Local,
+            local_url: base.clone(),
+            local_model: "missing:latest".into(),
+            ..Default::default()
+        };
+        let (rt_untested, _) = runtime(
+            dir.path(),
+            local_prefs.clone(),
+            Keys::with_local_key(&base, "fixture-local"),
+        );
+        let res = panel
+            .handle(
+                &rt_untested,
+                "check_hover",
+                json!({"expected":signature(&local_prefs),"test":"text"}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res["status"], "local_key_untested");
+
+        let (rt_missing, _) = runtime(dir.path(), local_prefs.clone(), Keys::default());
+        let res = panel
+            .handle(
+                &rt_missing,
+                "check_hover",
+                json!({"expected":signature(&local_prefs),"test":"text"}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res["status"], "model_not_found");
+        server.abort();
     }
 }

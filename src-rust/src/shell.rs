@@ -208,6 +208,7 @@ struct Desktop {
     phone: tokio::sync::Mutex<Option<crate::phone::Server>>,
     receipts: Mutex<HashMap<String, (String, oneshot::Sender<Receipt>)>>,
     shortcut: Mutex<String>,
+    shortcut_fallback: bool,
     setup: tokio::sync::Mutex<()>,
     fish_voice_change: tokio::sync::Mutex<()>,
 }
@@ -229,14 +230,14 @@ fn show(app: &AppHandle, name: &str, focus: bool) {
         let _ = w.show();
         if focus {
             let _ = w.set_focus();
-            #[cfg(target_os = "macos")]
-            if name == "widget" {
-                extern "C" {
-                    fn rd_reveal_widget(window: *mut std::ffi::c_void);
-                }
-                if let Ok(handle) = w.ns_window() {
-                    unsafe { rd_reveal_widget(handle) };
-                }
+        }
+        #[cfg(target_os = "macos")]
+        if name == "widget" {
+            extern "C" {
+                fn rd_reveal_widget(window: *mut std::ffi::c_void, focus: bool);
+            }
+            if let Ok(handle) = w.ns_window() {
+                unsafe { rd_reveal_widget(handle, focus) };
             }
         }
     }
@@ -400,16 +401,32 @@ fn resize_widget(
     {
         let prev = w.outer_size()?;
         let pos = w.outer_position()?;
+        let cursor_screen = if anchor {
+            let p = app.cursor_position()?;
+            app.monitor_from_point(p.x, p.y)?.or(w.current_monitor()?)
+        } else {
+            None
+        };
         let pinned = if let Some((cx, cy)) = saved.pin.filter(|_| anchor || view != "compact") {
-            app.monitor_from_point(cx, cy)?
+            let pin_screen = app.monitor_from_point(cx, cy)?;
+            // On explicit summon (hotkey/tray), prefer the cursor's display if the
+            // saved pin belongs to a different monitor so the bar never opens out of sight.
+            if anchor {
+                pin_screen.filter(|ps| {
+                    cursor_screen
+                        .as_ref()
+                        .is_none_or(|cs| cs.position() == ps.position() && cs.size() == ps.size())
+                })
+            } else {
+                pin_screen
+            }
         } else {
             None
         };
         let screen = if pinned.is_some() {
             pinned.clone()
         } else if anchor {
-            let p = app.cursor_position()?;
-            app.monitor_from_point(p.x, p.y)?.or(w.current_monitor()?)
+            cursor_screen
         } else {
             w.current_monitor()?
         };
@@ -803,7 +820,7 @@ fn display_event(app: &AppHandle, kind: &str, payload: Value) {
             ) {
                 let phase = payload["phase"].as_str().unwrap_or("");
                 if phase != "preview" || payload["mode"] == "guide" {
-                    if matches!(phase, "target" | "review" | "preview") {
+                    if matches!(phase, "target" | "review" | "preview" | "point") {
                         let _ = uncover(app, rect);
                     }
                     if position(app, &w, rect, false).is_ok() {
@@ -813,7 +830,7 @@ fn display_event(app: &AppHandle, kind: &str, payload: Value) {
                             app,
                             match phase {
                                 "review" => 46000,
-                                "blocked" | "preview" => 4700,
+                                "blocked" | "preview" | "point" => 4700,
                                 _ => 850,
                             },
                         );
@@ -1087,6 +1104,7 @@ impl Desktop {
                 let mut v = rt.snapshot();
                 v["app_version"] = json!(env!("CARGO_PKG_VERSION"));
                 v["shortcut"] = json!(*self.shortcut.lock().unwrap());
+                v["shortcut_fallback"] = json!(self.shortcut_fallback);
                 v["widget_width"] = json!(place(app).width.unwrap_or(BAR.0 as u64).clamp(316, 640));
                 v["native_glass"] = json!(cfg!(target_os = "macos"));
                 v["wayland"] = json!(wayland());
@@ -1145,12 +1163,12 @@ impl Desktop {
             "reveal_app" => {
                 // Never accept a filesystem path from a webview.
                 let bundle =
-                    running_bundle().context("Launch the installed copy of Hover first.")?;
+                    running_bundle().context("Launch the installed copy of Sparky first.")?;
                 let status = std::process::Command::new("/usr/bin/open")
                     .arg("-R")
                     .arg(bundle)
                     .status()?;
-                ensure!(status.success(), "Could not reveal Hover in Finder.");
+                ensure!(status.success(), "Could not reveal Sparky in Finder.");
             }
             // Both the widget and the session answer can reopen an existing result.
             // Reuse the local decoder without asking an image provider for a new one.
@@ -1224,6 +1242,12 @@ impl Desktop {
                     p.onboarded = true;
                     self.connections.write(rt, p)?;
                 }
+            }
+            "voice_silent" if matches!(label, "widget" | "console") => {
+                let _change = rt.edit()?;
+                let mut p = rt.preferences();
+                p.voice_silent = data["on"].as_bool().context("Choose on or off")?;
+                self.connections.write(rt, p)?;
             }
             "enable_screen" => {
                 let _change = rt.edit()?;
@@ -1359,7 +1383,7 @@ impl Desktop {
             "voice_minimize" if label == "console" => {
                 let console = app
                     .get_webview_window("console")
-                    .context("The Hover console is unavailable")?;
+                    .context("The Sparky console is unavailable")?;
                 console.minimize()?;
             }
             "voice_meter" if label == "widget" => {
@@ -1579,6 +1603,7 @@ impl Desktop {
                 .cancel_audition(Uuid::parse_str(arg(&data, "id")?)?),
             "agent_setup" => {
                 let _change = rt.edit()?;
+                rt.require_keys_ready()?;
                 rt.preferences().require_network()?;
                 let _g = self
                     .setup
@@ -1833,7 +1858,7 @@ fn internal(u: &tauri::Url) -> bool {
 fn windows(app: &AppHandle) -> Result<()> {
     let protect_capture = !settings::env_flag("HOVER_ALLOW_CAPTURE");
     let main = WebviewWindowBuilder::new(app, "console", WebviewUrl::App("index.html".into()))
-        .title("Hover")
+        .title("Sparky")
         .inner_size(1220., 806.)
         .min_inner_size(940., 660.)
         .center()
@@ -1854,7 +1879,7 @@ fn windows(app: &AppHandle) -> Result<()> {
             id,
             WebviewUrl::App(format!("index.html?surface={id}").into()),
         )
-        .title(format!("Hover {id}"))
+        .title(format!("Sparky {id}"))
         .decorations(false)
         .transparent(true)
         .shadow(false)
@@ -1905,12 +1930,15 @@ fn windows(app: &AppHandle) -> Result<()> {
 }
 fn startup(app: &AppHandle) -> Result<()> {
     let dir = settings::data_dir();
-    let (mut prefs, keys) = settings::load_prefs_and_keys(&dir, settings::use_vault());
+    let vault = settings::use_vault();
+    let (mut prefs, keys, pending_keys) =
+        settings::load_prefs_and_keys_within(dir.clone(), vault, Duration::from_millis(1500));
     if prefs.agent_id.is_empty() {
         prefs.agent_id = keys.agent.clone();
     }
     let device = Arc::new(Native);
     let h = app.clone();
+    let initial_prefs = prefs.clone();
     let rt = Arc::new(Runtime::new(
         dir,
         device.clone(),
@@ -1919,6 +1947,30 @@ fn startup(app: &AppHandle) -> Result<()> {
         Arc::new(Network),
         Arc::new(move |kind, payload| display_event(&h, kind, payload)),
     )?);
+    if let Some(rx) = pending_keys {
+        rt.set_keychain_wait(true);
+        let initial_rev = rt.keys_rev();
+        let wait_rt = rt.clone();
+        tauri::async_runtime::spawn(async move {
+            let loaded = tokio::task::spawn_blocking(move || rx.recv()).await;
+            match loaded {
+                Ok(Ok((loaded_prefs, loaded_keys))) => {
+                    wait_rt
+                        .complete_keychain_load(
+                            loaded_prefs,
+                            loaded_keys,
+                            initial_rev,
+                            &initial_prefs,
+                        )
+                        .await;
+                }
+                _ => {
+                    wait_rt.set_keychain_wait(false);
+                    wait_rt.event("settings", wait_rt.snapshot());
+                }
+            }
+        });
+    }
     rt.attach_catalog(app.clone());
     let voice = Voice::default();
     let mut hotkey = String::new();
@@ -1952,16 +2004,18 @@ fn startup(app: &AppHandle) -> Result<()> {
             }
         }
     }
+    let shortcut_fallback = !wayland() && chosen.is_none() && hotkey != defaults[0];
     app.manage(Desktop {
         shown_card: Default::default(),
         place: Mutex::new(WidgetPlace::load()),
         rt: rt.clone(),
-        connections: Connections::new(settings::use_vault()),
+        connections: Connections::new(vault),
         voice: voice.clone(),
         link: Default::default(),
         phone: Default::default(),
         receipts: Default::default(),
         shortcut: Mutex::new(hotkey),
+        shortcut_fallback,
         setup: Default::default(),
         fish_voice_change: Default::default(),
         voice_workspace_widget: Default::default(),
@@ -1988,7 +2042,8 @@ fn startup(app: &AppHandle) -> Result<()> {
             }
         }
     }
-    if rt.preferences().voice == Speech::Fish
+    if !rt.keychain_waiting()
+        && rt.preferences().voice == Speech::Fish
         && !rt.preferences().local_only
         && rt.secrets().present("fish")
         && rt.preferences().agent_id.is_empty()
@@ -2098,7 +2153,7 @@ fn startup(app: &AppHandle) -> Result<()> {
             seq = rt.lock.wait_change(seq, wait);
         }
     });
-    if !rt.preferences().local_only {
+    if !rt.keychain_waiting() && !rt.preferences().local_only {
         let warm_rt = rt.clone();
         tauri::async_runtime::spawn(async move {
             let prefs = warm_rt.preferences();
@@ -2134,13 +2189,14 @@ fn startup(app: &AppHandle) -> Result<()> {
     let item = |id: &str, label: &str| MenuItem::with_id(app, id, label, true, None::<&str>);
     let console = item("console", "Open console")?;
     let widget = item("widget", "Show controls")?;
+    let reset_place = item("reset_place", "Reset bar position")?;
     let halt = item("stop", "Stop current task")?;
-    let quit = item("quit", "Quit Hover")?;
-    let menu = Menu::with_items(app, &[&console, &widget, &halt, &quit])?;
+    let quit = item("quit", "Quit Sparky")?;
+    let menu = Menu::with_items(app, &[&console, &widget, &reset_place, &halt, &quit])?;
     if let Some(icon) = app.default_window_icon() {
         TrayIconBuilder::new()
             .icon(icon.clone())
-            .tooltip("Hover")
+            .tooltip("Sparky")
             .menu(&menu)
             .show_menu_on_left_click(false)
             .on_tray_icon_event(|tray, event| {
@@ -2171,6 +2227,19 @@ fn startup(app: &AppHandle) -> Result<()> {
             .on_menu_event(|app, e| match e.id.as_ref() {
                 "console" => show(app, "console", true),
                 "widget" => reveal_widget(app),
+                "reset_place" => {
+                    if let Some(state) = app.try_state::<Desktop>() {
+                        let mut p = state.place.lock().unwrap();
+                        *p = WidgetPlace::default();
+                        let saved = *p;
+                        drop(p);
+                        tauri::async_runtime::spawn_blocking(move || {
+                            let _ = saved.save();
+                        });
+                        state.rt.event("settings", state.rt.snapshot());
+                    }
+                    reveal_widget(app);
+                }
                 "stop" => {
                     let state = app.state::<Desktop>();
                     state.rt.stop();
@@ -2211,7 +2280,7 @@ fn profile_lock(dir: &std::path::Path) -> Result<()> {
         .write(true)
         .open(dir.join("instance.lock"))?;
     file.try_lock()
-        .map_err(|_| anyhow::anyhow!("Another copy of Hover is already using this data folder"))?;
+        .map_err(|_| anyhow::anyhow!("Another copy of Sparky is already using this data folder"))?;
     LOCKS.lock().unwrap().push(file);
     Ok(())
 }

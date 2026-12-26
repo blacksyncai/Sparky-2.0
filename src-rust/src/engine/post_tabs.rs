@@ -131,14 +131,14 @@ pub(super) struct CloseRequest {
 
 pub(super) fn close_request(goal: &str) -> Option<CloseRequest> {
     static EXPLICIT: LazyLock<regex::Regex> = LazyLock::new(|| {
-        regex::Regex::new(r"^(?:(?:i['’]m done with those,? )?you can )?close (?:all (?:of )?)?(?:the |those |these )?tabs (?:that )?(?:you|hover|it) (?:just |recently )?opened(?: (?:just now|earlier))?$").unwrap()
+        regex::Regex::new(r"^(?:(?:i['’]m done with those,? )?you can )?close (?:all (?:of )?)?(?:the |those |these )?tabs (?:that )?(?:you|hover|sparky|it) (?:just |recently )?opened(?: (?:just now|earlier))?$").unwrap()
     });
     static RECENT: LazyLock<regex::Regex> = LazyLock::new(|| {
         regex::Regex::new(concat!(
             r"^close (?:only )?(?:all (?:of )?)?(?:the |those |these )?(?:",
             r"(?:(?:newly|recently|just) )?opened tabs|",
-            r"(?:new )?tabs (?:(?:that )?(?:(?:you|hover|it|we|were|got) )?(?:just |recently )?opened",
-            r"(?: (?:just now|earlier|by (?:you|hover)|(?:during|in|by|from) (?:the )?(?:last|previous) (?:task|request|step|action|turn)))?|",
+            r"(?:new )?tabs (?:(?:that )?(?:(?:you|hover|sparky|it|we|were|got) )?(?:just |recently )?opened",
+            r"(?: (?:just now|earlier|by (?:you|hover|sparky)|(?:during|in|by|from) (?:the )?(?:last|previous) (?:task|request|step|action|turn)))?|",
             r"from (?:earlier|(?:the )?(?:last|previous) (?:task|request|step|action|turn)))",
             r")(?: (?:for|from|on) (?:the |those |these )?(?:(?:feed|current|source|original|selected|unpinned|non[- ]pinned) )*",
             r"(?:posts?|links?|articles?|pages?|results?|feed|stories|site))?",
@@ -582,17 +582,21 @@ pub(super) fn one_new_tab(
     false
 }
 
-pub(super) fn tab_snapshot(
-    device: &dyn DesktopDriver,
-    window: &WindowInfo,
-) -> Result<BTreeSet<u64>> {
+pub(super) fn tab_ids_ordered(device: &dyn DesktopDriver, window: &WindowInfo) -> Result<Vec<u64>> {
     let ids = device.browser_tab_ids(window)?;
     let tabs: BTreeSet<_> = ids.iter().copied().collect();
     ensure!(
         !ids.is_empty() && tabs.len() == ids.len() && !tabs.contains(&0),
-        "Hover couldn’t verify the browser tab identities"
+        "Sparky couldn’t verify the browser tab identities"
     );
-    Ok(tabs)
+    Ok(ids)
+}
+
+pub(super) fn tab_snapshot(
+    device: &dyn DesktopDriver,
+    window: &WindowInfo,
+) -> Result<BTreeSet<u64>> {
+    Ok(tab_ids_ordered(device, window)?.into_iter().collect())
 }
 
 impl Run<'_> {
@@ -679,7 +683,7 @@ impl Run<'_> {
             {
                 ensure!(
                     engine.device.permissions().accessibility,
-                    "Allow Accessibility for Hover to read the browser's links."
+                    "Allow Accessibility for Sparky to read the browser's links."
                 );
             }
             if let Some(chat) = self.chat.filter(|_| self.origin == Origin::Voice) {
@@ -721,7 +725,7 @@ impl Run<'_> {
                 bail!("The requested display has no visible browser window with the source feed.");
             }
             bail!(
-                "Bring the source page to the front in your browser so Hover can read its links."
+                "Bring the source page to the front in your browser so Sparky can read its links."
             );
         };
         if let Some(chat) = self.chat {
@@ -736,7 +740,7 @@ impl Run<'_> {
         );
         engine.event("desktop", json!({"req_id":self.id,"mode":self.mode}));
         let source = web_url(&page.document).context(
-            "Hover couldn’t read the active web page’s address. Wait for it to load and try again.",
+            "Sparky couldn’t read the active web page’s address. Wait for it to load and try again.",
         )?;
         c.p.require_network()?;
         let links = page.links.take().context(
@@ -817,7 +821,7 @@ impl Run<'_> {
         }
         ensure!(
             destination == Destination::Window || page.tabs > 0,
-            "Hover couldn’t verify the current browser’s tab strip."
+            "Sparky couldn’t verify the current browser’s tab strip."
         );
         ensure!(
             std::env::var_os("REFLEXDESK_TARGET_PID").is_none(),
@@ -1016,7 +1020,7 @@ impl Run<'_> {
         let dev = engine.device.clone();
         let pinned = window.clone();
         let mut current =
-            tokio::task::spawn_blocking(move || tab_snapshot(dev.as_ref(), &pinned)).await??;
+            tokio::task::spawn_blocking(move || tab_ids_ordered(dev.as_ref(), &pinned)).await??;
         let mut closed = 0;
         let mut missing = 0;
         for tab in tabs.into_iter().rev() {
@@ -1027,6 +1031,7 @@ impl Run<'_> {
                     current.len() > 1,
                     "Closing this tab would close the browser window"
                 );
+                let before_close = current.clone();
                 let dev = engine.device.clone();
                 let pinned = window.clone();
                 let lock = engine.lock.clone();
@@ -1036,7 +1041,7 @@ impl Run<'_> {
                 })
                 .await?
                 .map_err(|err| anyhow::anyhow!("Closed {closed} tabs. {err}"))?;
-                current.remove(&tab);
+                current.retain(|&id| id != tab);
                 let start = Instant::now();
                 let mut verified = false;
                 for at in [0, 8, 20, 45, 90, 170, 360, 650, 1000] {
@@ -1046,16 +1051,14 @@ impl Run<'_> {
                     let dev = engine.device.clone();
                     let pinned = window.clone();
                     let now =
-                        tokio::task::spawn_blocking(move || tab_snapshot(dev.as_ref(), &pinned))
+                        tokio::task::spawn_blocking(move || tab_ids_ordered(dev.as_ref(), &pinned))
                             .await??;
                     if now == current {
                         verified = true;
                         break;
                     }
                     ensure!(
-                        now.len() == current.len() + 1
-                            && now.contains(&tab)
-                            && current.is_subset(&now),
+                        now == before_close,
                         "Closed {closed} tabs. The browser tab strip changed during verification."
                     );
                 }

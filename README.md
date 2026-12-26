@@ -1,3 +1,5 @@
+> **Sparky by BlackSync** is a BlackSync fork of [Hover](https://github.com/promptadvisers/hover) by Prompt Advisers, used under the MIT License. In this fork the app is named Sparky. The guide below still says Hover.
+
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/img/hover-dark.svg">
@@ -42,11 +44,18 @@ Hover finds the button, checks the action and shows you what changed.</p>
 
 Hover is an [open-source](LICENSE) assistant that floats above your apps. Use it to open tabs, click controls, type, research a topic or make an image. You can use an existing subscription, connect an API or run a model on your computer.
 
-**New in [0.9.4](CHANGELOG.md#094---2026-12-22)** · Ordinary requests such as “Can you close this tab?” now act on the desktop instead of only getting an answer. Hover recovers when a page changes, says why it stopped, and picks up again when you say “try again”.
+**Before you start:** **macOS 14 or later** is the primary tested platform for desktop control. **Windows 10 and 11** are experimental (unsigned installers, limited typing, no tab batches or window tiling yet). **Linux** is an opt-in Hyprland preview. Every cloud model, voice call, image generation, and Firecrawl research feature uses your own subscription, API key, or local server. [Full platform status](#status-at-a-glance) · [What the video demos used](#the-video-and-this-repo).
 
-## Quick start
+## Quick start (5-minute first-success path)
 
-**Start on macOS 14 or later** for desktop control. Windows is experimental. On Linux, [opt into the Hyprland preview](docs/LINUX.md#setup-on-hyprland) with `HOVER_HYPRLAND_CONTROL=1 npm run dev`. [Compare platforms](#status-at-a-glance).
+Follow these four steps in order so you confirm permissions and your model before trying multi-step tasks:
+
+1. **[Install Hover](#1-install-hover)** for Mac (signed and notarized) or Windows (experimental).
+2. **[Connect one model](#2-pick-one-connection)** in **Console > Connections > Execution** (ChatGPT via Codex CLI, Claude via Claude Code, an API key, or local Ollama/LM Studio).
+3. **[Run Check Hover](#check-hover)** (`Connections > Check Hover`) to verify Accessibility, Input Monitoring, microphone, text reply, and (optional) image understanding.
+4. **[Run 3 test commands](#3-open-the-command-bar)** in Safety mode: `Open Notes`, then `Read screen`, then `Scroll down` on a regular page.
+
+On Linux, [opt into the Hyprland preview](docs/LINUX.md#setup-on-hyprland) with `HOVER_HYPRLAND_CONTROL=1 npm run dev`. [Compare platforms](#status-at-a-glance).
 
 ### 1. Install Hover
 
@@ -69,7 +78,7 @@ Run this in Terminal or PowerShell. Allow 5 to 10 minutes and about 4 GB of disk
 git clone https://github.com/promptadvisers/hover.git
 cd hover
 npm ci --ignore-scripts --no-audit --no-fund
-npm run dev
+npm start          # optimized; the first build takes several minutes. npm run dev builds faster and runs slower
 ```
 
 ### 2. Pick one connection
@@ -124,21 +133,22 @@ To click or type in other apps on macOS, open **Desktop setup** from the mode me
 
 **Desktop control stopped after approval?** An approval card covers one action. Both Safety and YOLO need a working input monitor so you can interrupt Hover. If Desktop setup stays on **Reconnecting input**, fully quit and reopen the same copy of Hover. To isolate a voice issue, try typing **Scroll down** with a regular, scrollable page in front and check Activity.
 
-**Chrome asks for approval on every scroll?** On Mac, check **Connections > Check Hover > Desktop control**. If it says **Accessibility available**, leave that permission alone. Bring Chrome forward and type **Scroll down** in Hover. Safety can handle a full list of controls locally when the window scan finished. If the card says **Hover read only part of this window**, wait for the page to settle and try again. **Approve once** covers just that scroll. Sensitive windows and connected clients have separate review rules. [Test details V32](docs/VERIFICATION.md#records)
-
-**Reading a longer page in Chrome on Mac** · [Test details](docs/VERIFICATION.md#records) `V33`
-
-| With Chrome in front | What Hover does |
-| --- | --- |
-| **Scroll down** | Requests a small six-line scroll. |
-| **Scroll this page** or **Scroll this screen** | Sends one scroll about three quarters of a view down. **Scroll up one page** goes back up. |
-| **Scroll to the bottom** or **Scroll to the top** | Sends one long scroll. Check the result on long pages, nested panels and feeds that load more items. |
-| Type **Scroll and read: Which headlines are visible?** in Hover | Reads the current view, scrolls once, then asks your execution model about both views using redacted text only. This requires screen sharing and desktop control. |
-
-An ordinary screen question reads one view without moving the page. Switching to YOLO changes approvals, not how much the model sees. Two views can overlap or miss rows. For a complete count, use the page’s filter and look for an explicit results total. If Hover can’t match the window and page address across the two reads, it withholds both views from the model.
+**Chrome or dense pages asking for approval on every scroll?** Check **Connections > Check Hover > Desktop control**. If it says **Accessibility available**, leave that permission alone. In Safety mode, Hover now handles direct local window scrolls without repeated cards on non-sensitive, non-private windows across apps whenever the accessibility scan answered cleanly and found no protected or flagged content (including dense pages over 240 controls). If a page still could not be scanned, wait for it to settle and try again. **Approve once** covers just that scroll. Sensitive windows, private windows, clicks, typing and connected MCP clients keep their full review rules. [Test details V32](docs/VERIFICATION.md#records)
 
 <details>
-<summary>See a scroll approval for an incomplete window scan</summary>
+<summary>Scroll tiers and two-view reading</summary>
+
+[Test details](docs/VERIFICATION.md#records) `V33`
+
+| Request | What Hover does |
+| --- | --- |
+| **Scroll down a little** or **Scroll up a little** | Sends a small notch scroll into the document pane. |
+| **Scroll down** or **Scroll up** | Sends a normal pixel-scaled scroll across apps, targeting the document pane rather than headers or sidebars. |
+| **Scroll down a lot**, **Scroll this page** or **Page down** | Sends a large or three-quarter-page scroll (**Scroll up one page** or **Page up** goes back up). |
+| **Scroll to the bottom** or **Scroll to the top** | Sends one long scroll. Check the result on long pages, nested panels and feeds that load more items. |
+| Type **Scroll and read: Which headlines are visible?** in Hover | On Chrome on Mac, reads the current view, scrolls once, then asks your execution model about both views using redacted text only. This requires screen sharing and desktop control. |
+
+An ordinary screen question reads one view without moving the page. Switching to YOLO changes approvals, not how much the model sees. Two views can overlap or miss rows. For a complete count, use the page’s filter and look for an explicit results total. If Hover can’t match the window and page address across the two reads, it withholds both views from the model.
 
 ![Hover asks to scroll six lines in Chrome because it could read only part of the window.](docs/img/scroll-review.png)
 
@@ -179,17 +189,19 @@ Hover types one line at a time, up to 1500 UTF-8 bytes. In Safety mode, if the s
 
 To try typing on Mac, bring an empty plain text document in TextEdit to the front. In Safety mode, enter **Type hello from Hover** in Hover. Check that the card says **Type in Text field** and shows **hello from Hover** before approving. Hover checks the text twice in the same window. If it cannot verify the result, it stops. Check the document before trying again.
 
-If TextEdit is closed, you can also type `Open TextEdit and type "hello from Hover" inside a new TextEdit document.` Hover waits for a window from the launched app. This shortcut needs a blank document titled **Untitled** or **Untitled** followed by a number. If TextEdit is already running, shows a file picker or uses a different language, create a blank document with **Command+N** and use the typing step above. Hover won’t choose a file for you.
+If TextEdit is closed or showing its Open Panel, you can type `Open TextEdit and type "hello from Hover" inside a new TextEdit document.` Hover waits for the launched window, handles the **New Document** button on the Open Panel, accepts ordinary prose words and punctuation in short typing requests and checks for a blank **Untitled** document before typing. If TextEdit uses a different language or already has a saved file open, create a blank document with **Command+N** and use the typing step above. Hover won’t choose a file for you.
 
 [Hover 0.9.1](CHANGELOG.md#091---2026-12-22) fixes a false “A different app is covering this control” warning on macOS 27 when Notification Center is transparent. If a banner covers the field, wait for it to clear before trying again.
 
-**Using more than one display?** Ask **What apps are on each display?** to list the visible apps. Reading a window and controlling it are separate steps. If Terminal and Chrome are side by side, bring Chrome to the front before asking Hover to act there. Hover won’t switch away from Terminal to close a browser tab in the background.
+**Using more than one display or side-by-side windows?** Ask **What apps are on each display?** to list the visible apps. On multi-monitor setups (including 3+ displays), you can target displays by position or number (**left**, **right**, **middle**, **top**, **bottom**, **display 1/2/3**). If Terminal and Chrome are side by side, generic requests like **Close this tab** still stop safely and tell you Terminal is in front. Name Chrome explicitly (for example **Close this tab in Chrome** or **Next tab in Chrome**) to activate the unique visible Chrome window and run the tab command there. If multiple Chrome windows are open, Hover stops with local choices instead of guessing.
 
-On Mac, try **Close the current tab in Chrome** with a disposable tab selected and at least one other tab open. Hover checks the tab strip before sending the shortcut and looks for one fewer tab in the same window twice. If it can't confirm the change, check Chrome before repeating the request. Use a full title to target a specific tab. [Test details V31](docs/VERIFICATION.md#records)
+**Browser tab commands (switch, move and close)** · Try **Next tab**, **Previous tab**, **First tab**, **Last tab**, **Tab 2**, **Move this tab left**, **Move this tab right**, **Move this tab to a new window** or **Close the current tab in Chrome** with a disposable tab selected and at least one other tab open. Hover verifies the exact ordered tab IDs twice before reporting a change and rejects wrong-tab removals or unexpected strip reorders. If it can't confirm the change, check Chrome before repeating the request. [Test details V31](docs/VERIFICATION.md#records)
 
-On Mac, bring a Chrome window with 2 to 256 tabs to the front. Try **Close the Example Domain tab in Chrome** with a disposable tab. Use its full title. Hover looks for one match with a visible **Close** button, asks for approval in Safety mode, then checks that every other tab is still there. This built-in command currently requires Chrome’s English **Close** label. It stops if two tabs share the title or if it cannot verify the button. Check for an unsaved-changes dialog before trying again.
+To close a specific tab on Mac, bring a Chrome window with 2 to 256 tabs to the front (or name Chrome) and try **Close the Example Domain tab in Chrome** with a disposable tab. Use its full title. Hover looks for one match with a visible **Close** button, asks for approval in Safety mode, then checks that only that tab ID disappeared and every other tab is still there. This built-in command currently requires Chrome’s English **Close** label. It stops if two tabs share the title or if it cannot verify the button. Check for an unsaved-changes dialog before trying again.
 
-For a named button, try **Can you select the Refresh button?** To start in another app, name the app first, as in **Switch to Notes then click New Note**. Hover checks the destination before acting. A question such as **How do I create a note?** asks for an explanation.
+**Exact local pointing** · Try **Point to the Refresh button** to highlight a single visible button or link locally without clicking it or calling a model. Hover stops if the label is ambiguous, protected or flagged.
+
+For a named button, try **Can you select the Refresh button?** To start in another app, name the app first, as in **Switch to Notes then click New Note** or **Open Calculator and solve 1+1**. Hover waits for the launched window to confirm focus before continuing. A question such as **How do I create a note?** asks for an explanation.
 
 If two buttons have the same label, include the row in your request. For example, try **Click Open in the Budget row**. If another window takes focus, bring the intended window back to the front before continuing.
 
@@ -236,15 +248,15 @@ To approve by keyboard, start with **Cancel** focused. Press Tab (Option+Tab on 
   <img src="docs/img/approval-card.png" width="420" alt="Sample transfer review showing the amount, reason, Cancel button and Approve once button.">
 </p>
 
-**If Hover flags untrusted instructions**, look at the blocked step in Activity. A local match shows where it was found and the kind of instruction, without quoting the screen. A model warning does not identify an exact phrase. Browser Guard can flag a matching tab for 90 seconds. If you see **Input sent. Verification blocked**, check the result before trying again. A tab may already have closed. Keep the safety checks on.
+**If Hover flags untrusted instructions**, the floating bar expands with direct **Open Activity** and **Check Hover** buttons, and Activity logs a local-only blocked step naming which app was inspected, where the match came from and the fixed safety category without storing or sending raw screen text, sensitive titles or pixels. A model warning does not identify an exact phrase. Browser Guard can flag a matching tab for 90 seconds. If you see **Input sent. Verification blocked**, check the result before trying again. A tab may already have closed. Keep the safety checks on.
 
 Say or type **Open Activity** to show Hover’s log, even if another window is blocked. This opens the log locally without sending its entries to a model. You can also select **Activity** in Session or Voice.
 
-**App opened but the next step stopped** · Hover checks which window is in front before sending input. If it cannot confirm the window, bring the intended app forward, check the destination and ask only for the remaining step. [Test details `V37`](docs/VERIFICATION.md#records)
+**App opened but the next step stopped** · Hover waits for a newly launched window to settle and confirm focus before sending input. If it still cannot confirm the window, bring the intended app forward, check the destination and ask only for the remaining step. [Test details `V37`](docs/VERIFICATION.md#records)
 
-**Windows Notepad (experimental)** · Start with a blank tab in front and try `Type 2`. Hover can recognize a writable Notepad document as a typing target when it is empty. The new check excludes existing drafts. [Test details `V38`](docs/VERIFICATION.md#records)
+**Windows Notepad and writable documents (experimental)** · Start with Notepad in front and try `Type 2` in Safety mode. Hover recognizes blank and non-blank writable Notepad documents (verifying the typed delta at one caret offset) as well as writable UIA Document editors behind Safety review while keeping editable-field OCR suppression intact. Live Windows runtime remains experimental and unverified on physical Windows machines. [Test details `V38`](docs/VERIFICATION.md#records)
 
-**VS Code with an assistant panel open** · Type **Read screen** in Hover for a read-only request. If a recognized permission label blocks the read, Hover can list common controls locally. It withholds the window from the model and sends no clicks or keys. For Search, press **Command+Shift+F** in VS Code on Mac or **Ctrl+Shift+F** on Windows or Linux. [Test details `V35`](docs/VERIFICATION.md#records)
+**VS Code with an assistant panel open** · Ask a read-only screen question such as **Read screen** or **What's on my screen?** in Hover. If a recognized permission label blocks the full read, Hover can list common controls locally. It withholds the window from the model and sends no clicks or keys. For Search, press **Command+Shift+F** in VS Code on Mac or **Ctrl+Shift+F** on Windows or Linux. [Test details `V35`](docs/VERIFICATION.md#records)
 
 If you see **Control label or context · skipping a safety check**, an ordinary permission menu can contain wording that looks like an instruction. In VS Code, switch away from the chat editor and hide the assistant sidebar. A blank chat editor may still expose a permission control. Leave all safety settings on. A successful sample capture or model test in Check Hover does not test that specific window. [Test details `V30`](docs/VERIFICATION.md#records)
 
@@ -361,6 +373,7 @@ Connect your main model and voice service separately. You can type with voice tu
 | Codex CLI | Your ChatGPT sign-in, through the official CLI | Tools and file access are switched off for every call |
 | Claude Code | Your Claude sign-in, or `CLAUDE_CODE_OAUTH_TOKEN` | Tools are switched off for every call |
 | OpenAI, Anthropic | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` | |
+| Mistral | `MISTRAL_API_KEY` | Chat Completions at `api.mistral.ai`. Starts with `mistral-small-latest` |
 | Google Gemini | `GOOGLE_API_KEY` | Also enables Decision 2, Gemini voice, Studio images and embeddings |
 | OpenRouter or any compatible endpoint | `OPENROUTER_API_KEY`, or `COMPATIBLE_BASE_URL` with `COMPATIBLE_API_KEY` | Checked against four OpenRouter models `V13` |
 | Local (Ollama, LM Studio) | A loopback address such as `http://127.0.0.1:11434` | Checked with `qwen3:0.6b` `V14`. Small models plan poorly: expect to help them |
@@ -486,13 +499,19 @@ Delete the app, then remove what it stored.
 
 ## Trouble?
 
-- **The Mac command bar hasn’t appeared after launch.** A Keychain prompt may be behind another window. Check which app and item the prompt names before deciding whether to grant access. Hover reads saved keys before showing the bar.
-- **"Set up a model" will not go away.** Run `cargo run --manifest-path src-rust/Cargo.toml --bin reflexdesk -- doctor` from the repository root. It lists the tools, keys and local servers Hover can see.
-- **Hover will not click on macOS.** Check [macOS permissions](#3-open-the-command-bar), then Desktop setup. After a rebuild without a stable signature, remove the old entry in System Settings and add the new one.
+- **Hover shows "Waiting for keychain" or the bar pauses at launch.** A macOS Keychain prompt may be behind another window. Check which app and item the prompt names before deciding whether to grant access. Hover waits before sending model or voice requests until Keychain answers.
+- **Hover will not click or stays on "Reconnecting input" after a macOS update.** macOS can keep stale TCC entries after replacing an app. Open **Connections > Desktop access**, click **Show Hover in Finder**, remove the old Hover entry from Accessibility and Input Monitoring in System Settings, add the running copy, then quit and reopen Hover. You can also reset macOS permissions in Terminal with `tccutil reset Accessibility app.reflexdesk.desktop` and `tccutil reset ListenEvent app.reflexdesk.desktop`. For Screen Recording, always quit and reopen Hover after toggling it on.
+- **The floating bar disappeared or opened on another monitor.** Click Hover's menu bar or tray icon, right-click it and choose **Show controls** or **Reset bar position**, or press your global shortcut (`Option+Space` on Mac, `Ctrl+Alt+Space` on Windows). If another launcher owns `Option+Space`, Hover falls back to `Option+Shift+Space` or the menu bar icon (or set `HOVER_SHORTCUT`).
+- **"Remote models cannot target loopback" when setting up Ollama.** Pick **Connections > Execution > Local model > Ollama**, click **List models**, select an installed 7B+ model (not the `qwen3:0.6b` smoke-test default), click **Test**, and if you see **Undo Compatible API edits**, click it before **Save settings**.
+- **HTTP 401 with OpenAI or Anthropic.** A ChatGPT subscription (Codex CLI) and an OpenAI API key are separate credentials. A Claude subscription (Claude Code) and an Anthropic API key are separate credentials. Choose the subscription CLI in **Connections > Execution** or update the API key in **Connections > API keys**.
+- **"Set up a model" will not go away.** Open **Connections > Check Hover** and click **Test text** to see whether the CLI is signed out, Ollama is stopped, or the selected model is not installed. From source, you can also run `cargo run --manifest-path src-rust/Cargo.toml --bin reflexdesk -- doctor`.
+- **"Untrusted instructions detected" or "Screen reading stopped before model access."** Click **Open Activity** (or type `Open Activity`) to inspect which app and local category triggered the stop. In VS Code, hide the assistant sidebar and switch away from the chat editor for a full screen read. Keep safety checks on.
+- **Side-by-side windows or multiple monitors.** Name the browser or display explicitly (for example `Close this tab in Chrome` or `Next tab in Chrome on display 2`, or `left`/`right`/`middle`), or ask `What apps are on each display?` first. Generic commands like `Close this tab` fail closed when a non-browser app like Terminal is in front.
+- **Voice misheard a command (for example "greet screen" instead of "read screen").** Check the Voice tool calls panel or transcript to see what Hover heard, and verify mic gain in **Connections > Voice > Test mic** (enable **Direct input** for quiet audio interfaces).
+- **Screen reading is off during a voice call.** End the call, enable **Read the active window** under **Connections > Desktop access**, click **Save settings**, and start a new call.
 - **A control appears covered.** Move floating windows off the control and bring the target window to the front. Hover checks whether the intended window can receive input. If the target changes, wait for it to settle.
-- **The mic works but the call stays on Starting.** A local mic test only checks audio input. If a voice connection times out, try [Hover 0.9.3 or later](https://github.com/promptadvisers/hover/releases/latest). It can try IPv4 while an IPv6 connection is still waiting, or vice versa.
-- **The shortcut does nothing.** Another launcher owns it. Set `HOVER_SHORTCUT`, or click the menu bar or tray icon.
-- **A local model fails with a screenshot.** Text-only models reject images. Hover retries without the picture. Turn off screenshot sharing in Connections to skip the retry.
+- **The mic works but the call stays on Starting.** A local mic test only checks audio input. If a voice connection times out, check your internet connection, voice API key, and make sure you are on [Hover 0.9.3 or later](https://github.com/promptadvisers/hover/releases/latest) for IPv4/IPv6 fallback.
+- **A local model fails with a screenshot.** Text-only models reject images. Hover retries without the picture. Turn off **Include window images** in **Connections > Desktop access** to skip the retry.
 - **Research says to connect Firecrawl.** Research needs `FIRECRAWL_API_KEY`. Everything else works without it.
 
 ## Contributing and license

@@ -26,7 +26,7 @@ const names = {
 
 const accessMessages = {
   accessibility: 'Check Accessibility in Desktop setup.',
-  monitor_offline: 'Input monitor offline. Check Desktop setup and restart Hover if it stays offline.',
+  monitor_offline: 'Input monitor offline. Check Desktop setup and restart Sparky if it stays offline.',
   input_monitoring: 'Check Input Monitoring in Desktop setup.',
   screen_context: 'Screen access is off. End the call, enable Read the active window in Connections > Desktop access, save and call again.',
   screen_recording: 'Check Screen Recording in Desktop setup.',
@@ -62,19 +62,22 @@ const stopMessages = {
   desktop_unverified: 'Input sent once. Check the screen before repeating it.',
   desktop_private: 'Private and protected windows are off limits.',
   desktop_untrusted: 'Check the blocked step in Activity for the instruction source and type.',
-  desktop_model_untrusted: 'The model flagged possible instructions. Hover blocked this step.',
+  desktop_model_untrusted: 'The model flagged possible instructions. Sparky blocked this step.',
   desktop_untrusted_after: 'Input sent. Untrusted instructions stopped verification. Check the result before retrying.',
   desktop_mode: 'Choose a desktop mode first.',
   desktop_covered: 'Something may cover that control. Move floating windows away and try again.',
   desktop_changed: 'The target changed. Wait for the window to settle and try again.',
   tab_focus: 'No input sent. Bring the intended browser window to the front, then ask again.',
-  tab_no_input: 'Hover sent no input and did not close a tab. Check the active window.',
-  tab_unconfirmed: 'Input sent once. Hover could not confirm a tab closed. Check the tab strip before trying again.',
+  tab_no_input: 'Sparky sent no input and did not close a tab. Check the active window.',
+  tab_unconfirmed: 'Input sent once. Sparky could not confirm a tab closed. Check the tab strip before trying again.',
   chrome_tab: 'Bring Chrome to the front and name one tab with a visible Close button.',
   chrome_unverified: 'The tab closure was not confirmed. Check Chrome before trying again.',
 }
 
 export const voiceToolName = (name) => Object.hasOwn(names, name) ? names[name] : 'Tool'
+
+const toolSummary = (value) =>
+  typeof value === 'string' && value.trim() && value.length <= 120 ? value.trim() : ''
 
 export function voiceLine(event) {
   if (event.type === 'text' && typeof event.text === 'string' && event.text) {
@@ -90,6 +93,7 @@ export function voiceLine(event) {
   if (!['tool', 'tool_cancelled'].includes(event.type)) return null
   const item = { role: 'tool', final: true }
   const label = voiceToolName(event.name)
+  const heard = Object.hasOwn(names, event.name) ? toolSummary(event.summary) : ''
   if (event.type === 'tool_cancelled' || event.ok !== true) {
     const cancelled = event.type === 'tool_cancelled'
     const access =
@@ -107,6 +111,7 @@ export function voiceLine(event) {
       tone: cancelled ? 'note' : 'stopped',
       glyph: cancelled ? 'stop-circle' : 'warning-circle',
       text: access || reason || label + (cancelled ? ' cancelled' : ' stopped'),
+      ...(heard ? { heard } : {}),
       ...(access ? { access: true } : {}),
     }
   }
@@ -122,6 +127,7 @@ export function voiceLine(event) {
       ((code === 'research' && event.name === 'research_with_firecrawl') ||
         (code === 'indexed' && event.name === 'run_desktop_task')),
     text: known ? outcomes[code] : 'Tool returned a result',
+    ...(heard ? { heard } : {}),
   }
 }
 

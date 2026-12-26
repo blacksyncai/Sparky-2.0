@@ -1,6 +1,7 @@
 import test from 'node:test'
 import { Player } from '../public/playout.js'
 import { voiceLine, reviseSpeech, finishSpeech } from '../public/voice-receipts.js'
+import { configuredVoice } from '../public/voice-controls.js'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
@@ -138,6 +139,24 @@ test('Transcript text, failed calls and previews cannot impersonate a confirmed 
   assert.equal(voiceLine({ ...stored, receipt: 'returned' }).tone, 'note')
   assert.equal(voiceLine(stored).text, 'Saved to Memory')
   assert.equal(voiceLine(stored).tone, 'success')
+  const heard = voiceLine({
+    type: 'tool',
+    name: 'run_desktop_task',
+    ok: false,
+    receipt: 'desktop_unclear',
+    summary: 'greet screen',
+  })
+  assert.equal(heard.heard, 'greet screen')
+  assert.equal(heard.tone, 'stopped')
+  assert.equal(
+    voiceLine({ type: 'tool', name: 'unknown_tool', ok: true, receipt: 'returned', summary: 'ignored' }).heard,
+    undefined,
+  )
+  assert.equal(configuredVoice({ voice: 'text', local_only: false }, { google: true }), 'gemini')
+  assert.equal(configuredVoice({ voice: 'text', local_only: false }, { fish: true }), 'fish_realtime')
+  assert.equal(configuredVoice({ voice: 'text', local_only: false, agent_id: 'a1' }, { fish: true }), 'fish')
+  assert.equal(configuredVoice({ voice: 'text', local_only: true }, { google: true, fish: true }), '')
+  assert.equal(configuredVoice({ voice: 'gemini', local_only: false }, { google: true }), '')
 })
 
 test('A cut-in marks only the pending reply and its scheduled transcript cannot appear as a restart', () => {
@@ -1174,4 +1193,32 @@ test('A network that blocks WebRTC gets one new Duplex call over the socket', as
   assert.deepEqual(ops.slice(0, 2), ['voice_open', 'voice_stream'])
   assert.equal(peers, 1)
   await voice.end()
+})
+
+test('Silent replies play nothing, keep the text and leave the microphone alone', () => {
+  const said = []
+  const modes = []
+  const call = new Conversation(async () => {}, (mode, text) => {
+    if (mode) modes.push(mode)
+    if (text) said.push(text.text)
+  })
+  const played = []
+  const player = { push: (data) => played.push(data), stop: () => played.push('stop'), active: () => false, afterPlayback: (done) => done() }
+  Object.assign(call, { open: true, ready: true, muted: false, id: 'one', service: 'gemini', player })
+  call.setSilent(true)
+  assert.deepEqual(played.splice(0), ['stop'])
+  call.receive({ type: 'audio', data: 'AAAA' })
+  call.receive({ type: 'workflow_receipt', data: 'AAAA' })
+  call.receive({ type: 'text', role: 'agent', text: 'Opened YouTube.', final: true })
+  assert.deepEqual(played, [])
+  assert.deepEqual(said, ['Opened YouTube.'])
+  assert(!modes.includes('Speaking') && !call.workflowReceipt && !call.muted)
+  call.setSilent(false)
+  call.receive({ type: 'audio', data: 'AAAA' })
+  assert.deepEqual(played, ['AAAA'])
+  const volumes = []
+  call.fish = { setOutputVolume: (volume) => volumes.push(volume) }
+  call.setSilent(true)
+  call.setSilent(false)
+  assert.deepEqual(volumes, [0, 1])
 })

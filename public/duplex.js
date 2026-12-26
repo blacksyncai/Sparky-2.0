@@ -7,7 +7,7 @@ const stop = 'pause_or_stop_agent'
 const tools = new Set(voiceTools)
 const mutedAction = {
   spoken:
-    'The microphone is muted, so Hover blocked this action. Ask the caller to unmute, or to hold the button until the action starts.',
+    'The microphone is muted, so Sparky blocked this action. Ask the caller to unmute, or to hold the button until the action starts.',
   shown: 'Action blocked. Unmute, then ask again.',
 }
 const unreachable = () => Object.assign(Error('Gemini audio could not connect'), { unreachable: true })
@@ -66,7 +66,8 @@ function meter(context, stream) {
 }
 
 export class DuplexPeer {
-  constructor({ media, send, receive, id, socket = false }) {
+  constructor({ media, send, receive, id, socket = false, silent = false }) {
+    this.silent = silent
     this.socket = socket
     this.media = media
     this.send = send
@@ -119,6 +120,7 @@ export class DuplexPeer {
         const speaker = document.createElement('audio')
         leg.speaker = speaker
         speaker.autoplay = true
+        speaker.muted = this.silent
         speaker.playsInline = true
         speaker.srcObject = stream
         speaker.play().catch(() => {
@@ -200,7 +202,7 @@ export class DuplexPeer {
     if (!this.direct || this.ending || !event) return
     if (event.event_type === 'output.audio.append') {
       try {
-        this.direct.push(event.data)
+        if (!this.silent) this.direct.push(event.data)
       } catch {
         this.fail('Audio playback unavailable')
       }
@@ -295,6 +297,12 @@ export class DuplexPeer {
     if (!this.mic.enabled) this.resetSpeech()
     this.direct?.setMuted(!this.mic.enabled)
   }
+  // Replies stay on screen as text. Listening is unaffected.
+  setSilent(silent) {
+    this.silent = silent
+    if (silent) this.direct?.player.stop()
+    if (this.leg?.speaker) this.leg.speaker.muted = silent || this.hushed === this.leg
+  }
   // Silence the rest of this reply. The service has no cancel event, so
   // playback returns once the reply has been quiet for a moment.
   stopSpeaking(now = performance.now()) {
@@ -314,7 +322,7 @@ export class DuplexPeer {
     if (!leg) return
     if (leg.output?.level() >= 0.009) this.quietAt = now
     else if (now - this.quietAt >= HUSH_MS) {
-      leg.speaker.muted = false
+      leg.speaker.muted = this.silent
       this.hushed = null
     }
   }
